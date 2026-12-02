@@ -1,0 +1,110 @@
+{
+  "pdf": "attention_is_all_you_need.pdf",
+  "pdf_path": "C:\\Users\\pc\\OneDrive\\Desktop\\MaintiDoc\\data\\pdf\\attention_is_all_you_need.pdf",
+  "output_dir": "C:\\Users\\pc\\OneDrive\\Desktop\\MaintiDoc\\data\\processed\\attention_is_all_you_need",
+  "pages": [
+    {
+      "page": 1,
+      "characters": 3262
+    },
+    {
+      "page": 2,
+      "characters": 4310
+    },
+    {
+      "page": 3,
+      "characters": 1808
+    },
+    {
+      "page": 4,
+      "characters": 2620
+    },
+    {
+      "page": 5,
+      "characters": 3444
+    },
+    {
+      "page": 6,
+      "characters": 3865
+    },
+    {
+      "page": 7,
+      "characters": 3315
+    },
+    {
+      "page": 8,
+      "characters": 3820
+    },
+    {
+      "page": 9,
+      "characters": 4058
+    },
+    {
+      "page": 10,
+      "characters": 3274
+    },
+    {
+      "page": 11,
+      "characters": 2471
+    }
+  ],
+  "images": [
+    {
+      "caption": "Figure 1: The Transformer - model architecture.",
+      "position": "",
+      "filename": "page_003_image_94.png",
+      "path": "C:\\Users\\pc\\OneDrive\\Desktop\\MaintiDoc\\data\\processed\\attention_is_all_you_need\\images\\page_003_image_94.png",
+      "page": 3,
+      "xref": 94,
+      "width": 1520,
+      "height": 2239
+    },
+    {
+      "caption": "Figure 2: (left) Scaled Dot-Product Attention. (right) Multi-Head Attention consists of several attention layers running in parallel.",
+      "position": "right",
+      "filename": "page_004_image_102.png",
+      "path": "C:\\Users\\pc\\OneDrive\\Desktop\\MaintiDoc\\data\\processed\\attention_is_all_you_need\\images\\page_004_image_102.png",
+      "page": 4,
+      "xref": 102,
+      "width": 835,
+      "height": 1282
+    },
+    {
+      "caption": "Figure 2: (left) Scaled Dot-Product Attention. (right) Multi-Head Attention consists of several attention layers running in parallel.",
+      "position": "left",
+      "filename": "page_004_image_104.png",
+      "path": "C:\\Users\\pc\\OneDrive\\Desktop\\MaintiDoc\\data\\processed\\attention_is_all_you_need\\images\\page_004_image_104.png",
+      "page": 4,
+      "xref": 104,
+      "width": 445,
+      "height": 884
+    }
+  ],
+  "tables": [
+    {
+      "filename": "page_006_table_1.md",
+      "path": "C:\\Users\\pc\\OneDrive\\Desktop\\MaintiDoc\\data\\processed\\attention_is_all_you_need\\tables\\page_006_table_1.md",
+      "preview": "C:\\Users\\pc\\OneDrive\\Desktop\\MaintiDoc\\data\\processed\\attention_is_all_you_need\\tables\\page_006_table_1.png",
+      "page": 6,
+      "rows": 2,
+      "cols": 4
+    },
+    {
+      "filename": "page_008_table_1.md",
+      "path": "C:\\Users\\pc\\OneDrive\\Desktop\\MaintiDoc\\data\\processed\\attention_is_all_you_need\\tables\\page_008_table_1.md",
+      "preview": "C:\\Users\\pc\\OneDrive\\Desktop\\MaintiDoc\\data\\processed\\attention_is_all_you_need\\tables\\page_008_table_1.png",
+      "page": 8,
+      "rows": 5,
+      "cols": 4
+    },
+    {
+      "filename": "page_009_table_1.md",
+      "path": "C:\\Users\\pc\\OneDrive\\Desktop\\MaintiDoc\\data\\processed\\attention_is_all_you_need\\tables\\page_009_table_1.md",
+      "preview": "C:\\Users\\pc\\OneDrive\\Desktop\\MaintiDoc\\data\\processed\\attention_is_all_you_need\\tables\\page_009_table_1.png",
+      "page": 9,
+      "rows": 8,
+      "cols": 3
+    }
+  ],
+  "empty_pages": []
+}

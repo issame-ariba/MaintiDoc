@@ -1,0 +1,56 @@
+[
+    {
+        "filename": "page_003_image_94.png",
+        "path": "data/images/page_003_image_94.png",
+        "page": 3,
+        "xref": 94,
+        "width": 1520,
+        "height": 2239,
+        "format": "png",
+        "size_bytes": 121244,
+        "locations": [
+            {
+                "x0": 196.56,
+                "y0": 72.0,
+                "x1": 415.44,
+                "y1": 394.42
+            }
+        ]
+    },
+    {
+        "filename": "page_004_image_102.png",
+        "path": "data/images/page_004_image_102.png",
+        "page": 4,
+        "xref": 102,
+        "width": 835,
+        "height": 1282,
+        "format": "png",
+        "size_bytes": 43491,
+        "locations": [
+            {
+                "x0": 346.77,
+                "y0": 82.69,
+                "x1": 467.01,
+                "y1": 267.29
+            }
+        ]
+    },
+    {
+        "filename": "page_004_image_104.png",
+        "path": "data/images/page_004_image_104.png",
+        "page": 4,
+        "xref": 104,
+        "width": 445,
+        "height": 884,
+        "format": "png",
+        "size_bytes": 19215,
+        "locations": [
+            {
+                "x0": 174.96,
+                "y0": 94.02,
+                "x1": 239.04,
+                "y1": 221.32
+            }
+        ]
+    }
+]

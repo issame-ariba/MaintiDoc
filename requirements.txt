@@ -1,0 +1,21 @@
+# torch / torchvision : installer d'abord la version CPU
+#   pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
+pymupdf>=1.26
+pdfplumber>=0.11
+pillow>=10
+open_clip_torch>=3.0
+chromadb>=1.0
+psycopg[binary]>=3.2
+pgvector>=0.3
+numpy
+python-dotenv
+requests
+langchain-core>=1.0
+langchain-text-splitters>=1.0
+langchain-ollama>=1.0
+langgraph>=1.0
+streamlit>=1.45
+ipykernel
+matplotlib
+llama-index-core
+llama-index-readers-file
