@@ -17,8 +17,9 @@ from typing import Literal
 
 from PIL import Image
 
-from src.config import PROJECT_ROOT
+from src.corpus import active_corpus_document_ids
 from src.embeddings.clip_embedder import get_embedder
+from src.utils.paths import resolve_project_path
 from src.vectorstore.stores import get_store
 
 TypeResultat = Literal["tous", "texte", "image", "tableau"]
@@ -31,10 +32,7 @@ TYPES = {
 
 
 def resolve(path: str | None) -> Path | None:
-    if not path:
-        return None
-    p = Path(path)
-    return p if p.is_absolute() else PROJECT_ROOT / p
+    return resolve_project_path(path)
 
 
 def _merge_images(results: list[dict]) -> list[dict]:
@@ -60,6 +58,8 @@ def rechercher(
     type_resultat: TypeResultat = "tous",
     k: int = 5,
     k_images: int = 2,
+    backend: str | None = None,
+    corpus_document_ids: list[str] | None = None,
 ) -> list[dict]:
     """
     Rechercher les k éléments les plus proches d'une requête texte OU image.
@@ -73,15 +73,20 @@ def rechercher(
     if type_resultat not in ("tous", *TYPES):
         raise ValueError("type_resultat : 'tous', 'texte', 'image' ou 'tableau'.")
     k = max(1, int(k))
+    active_ids = active_corpus_document_ids() if corpus_document_ids is None else corpus_document_ids
+    if not active_ids:
+        return []
 
-    embedder, store = get_embedder(), get_store()
+    embedder, store = get_embedder(), get_store(backend)
     vector = embedder.encode_text(texte) if texte is not None else embedder.encode_image(image)
 
     if type_resultat == "tous":
         raw = (
-            store.query(vector, k=k, types=TYPES["texte"])
-            + store.query(vector, k=max(1, k // 3), types=TYPES["tableau"])
-            + store.query(vector, k=k_images * 3, types=TYPES["image"])
+            store.query(vector, k=k, types=TYPES["texte"], corpus_document_ids=active_ids)
+            + store.query(vector, k=max(1, k // 3), types=TYPES["tableau"],
+                          corpus_document_ids=active_ids)
+            + store.query(vector, k=k_images * 3, types=TYPES["image"],
+                          corpus_document_ids=active_ids)
         )
         raw = _merge_images(raw)
         images = sorted([r for r in raw if r["metadata"]["type"] in TYPES["image"]],
@@ -89,7 +94,7 @@ def rechercher(
         raw = [r for r in raw if r["metadata"]["type"] not in TYPES["image"]] + images
     else:
         raw = store.query(vector, k=k * 3 if type_resultat == "image" else k,
-                          types=TYPES[type_resultat])
+                          types=TYPES[type_resultat], corpus_document_ids=active_ids)
         raw = _merge_images(raw)[:k] if type_resultat == "image" else raw
 
     results = []

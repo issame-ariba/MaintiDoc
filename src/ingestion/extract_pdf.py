@@ -23,6 +23,8 @@ from pathlib import Path
 import pymupdf
 
 from src.config import DEFAULT_PDF, PROCESSED_DIR
+from src.ingestion.pdf_loader import load_pdf_documents
+from src.utils.paths import project_path_for_metadata, resolve_project_path
 
 # Images trop petites (puces, logos, filets) : sans intérêt pour le RAG
 MIN_IMAGE_SIDE = 64
@@ -63,15 +65,20 @@ def _position(rect: pymupdf.Rect, others: list[pymupdf.Rect]) -> str:
         "right" if all(rect.x0 > o.x0 for o in side) else "middle")
 
 
-def extract_pdf(pdf_path: str | Path, output_dir: str | Path | None = None) -> dict:
+def extract_pdf(pdf_path: str | Path, output_dir: str | Path | None = None,
+                use_ocr: bool = True) -> dict:
     """Extraire texte, images et tableaux d'un PDF et sauvegarder le résultat."""
-    pdf_path = Path(pdf_path).resolve()
+    pdf_path = resolve_project_path(pdf_path)
+    if pdf_path is None:
+        raise FileNotFoundError(f"Chemin de PDF introuvable ou non résolvable : {pdf_path}")
     if not pdf_path.is_file():
         raise FileNotFoundError(f"PDF introuvable : {pdf_path}")
     if pdf_path.suffix.lower() != ".pdf":
         raise ValueError("Le fichier doit être un PDF.")
 
-    out = Path(output_dir) if output_dir else output_dir_for(pdf_path)
+    out = resolve_project_path(output_dir) if output_dir else output_dir_for(pdf_path)
+    if out is None:
+        raise ValueError(f"Dossier de sortie non résolvable : {output_dir}")
     pages_dir, images_dir, tables_dir = out / "pages", out / "images", out / "tables"
     for folder in (pages_dir, images_dir, tables_dir):
         folder.mkdir(parents=True, exist_ok=True)
@@ -81,14 +88,50 @@ def extract_pdf(pdf_path: str | Path, output_dir: str | Path | None = None) -> d
                 old.unlink()
 
     pages, images, tables, full_text = [], [], [], []
+    llama_docs = load_pdf_documents(pdf_path)
+    llama_by_page: dict[int, str] = {}
+    # Clé = numéro de page PHYSIQUE (1..N), jamais le « page_label » imprimé :
+    # dans le manuel SKF, la page physique 78 porte l'étiquette « 74 ». Utiliser
+    # l'étiquette décalait le texte de 4 pages par rapport aux tableaux/images.
+    for idx, ldoc in enumerate(llama_docs, start=1):
+        llama_by_page[idx] = (ldoc.text or "").strip()
 
     with pymupdf.open(pdf_path) as document:
         for page_number, page in enumerate(document, start=1):
-            # ---- Texte (ordre de lecture approximatif) ----
-            text = page.get_text("text", sort=True)
+            # ---- Texte extrait via LlamaIndex PDFReader (repli PyMuPDF si vide) ----
+            text = llama_by_page.get(page_number) or page.get_text("text", sort=True)
+            loader = "llama_index.PDFReader" if llama_by_page.get(page_number) else "pymupdf"
+            ocr_applied = False
+            if use_ocr and len(text.strip()) < 20:
+                # Page probablement scannée : OCR local sur le rendu de la page
+                try:
+                    import tempfile
+                    from src.ingestion.ocr import ocr_image_file
+
+                    pix = page.get_pixmap(dpi=200)
+                    with tempfile.NamedTemporaryFile(
+                        suffix=".png", delete=False
+                    ) as tmp:
+                        pix.save(tmp.name)
+                        tmp_path = tmp.name
+                    try:
+                        ocr_text = ocr_image_file(tmp_path)
+                    finally:
+                        Path(tmp_path).unlink(missing_ok=True)
+                    if ocr_text.strip():
+                        text = ocr_text
+                        loader = "ocr_local"
+                        ocr_applied = True
+                except Exception as error:
+                    print(f"OCR impossible page {page_number} : {error}")
             (pages_dir / f"page_{page_number:03d}.txt").write_text(text, encoding="utf-8")
             full_text.append(f"===== PAGE {page_number} =====\n\n{text}")
-            pages.append({"page": page_number, "characters": len(text.strip())})
+            pages.append({
+                "page": page_number,
+                "characters": len(text.strip()),
+                "loader": loader,
+                "ocr": ocr_applied,
+            })
 
             # ---- Images intégrées ----
             seen = set()
@@ -116,7 +159,7 @@ def extract_pdf(pdf_path: str | Path, output_dir: str | Path | None = None) -> d
                     "caption": caption,
                     "position": position,
                     "filename": filename,
-                    "path": str(images_dir / filename),
+                    "path": project_path_for_metadata(images_dir / filename),
                     "page": page_number,
                     "xref": xref,
                     "width": data["width"],
@@ -144,8 +187,8 @@ def extract_pdf(pdf_path: str | Path, output_dir: str | Path | None = None) -> d
 
                 tables.append({
                     "filename": f"{stem}.md",
-                    "path": str(tables_dir / f"{stem}.md"),
-                    "preview": str(tables_dir / f"{stem}.png"),
+                    "path": project_path_for_metadata(tables_dir / f"{stem}.md"),
+                    "preview": project_path_for_metadata(tables_dir / f"{stem}.png"),
                     "page": page_number,
                     "rows": table.row_count,
                     "cols": table.col_count,
@@ -155,8 +198,10 @@ def extract_pdf(pdf_path: str | Path, output_dir: str | Path | None = None) -> d
 
     manifest = {
         "pdf": pdf_path.name,
-        "pdf_path": str(pdf_path),
-        "output_dir": str(out),
+        "pdf_path": project_path_for_metadata(pdf_path),
+        "output_dir": project_path_for_metadata(out),
+        "loader": "llama_index.readers.file.PDFReader",
+        "llamaindex_documents": len(llama_docs),
         "pages": pages,
         "images": images,
         "tables": tables,

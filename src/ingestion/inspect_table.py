@@ -1,7 +1,7 @@
 
 import pdfplumber
 
-pdf_path = "data/pdf/attention_is_all_you_need.pdf"
+pdf_path = "data/pdf/archive/attention_is_all_you_need.pdf"
 
 with pdfplumber.open(pdf_path) as pdf:
     page = pdf.pages[8]

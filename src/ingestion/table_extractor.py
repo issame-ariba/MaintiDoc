@@ -8,7 +8,7 @@ import pdfplumber
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
-PDF_PATH = PROJECT_ROOT / "data/pdf/attention_is_all_you_need.pdf"
+PDF_PATH = PROJECT_ROOT / "data/pdf/archive/attention_is_all_you_need.pdf"
 OUTPUT_DIR = PROJECT_ROOT / "data/tables"
 
 # Positions horizontales des colonnes
@@ -194,5 +194,66 @@ def extract_table():
         )
 
 
+def extract_table_2():
+    """Extraire proprement le Tableau 2 (scores BLEU et coût d'entraînement, page 8)."""
+    if not PDF_PATH.exists():
+        raise FileNotFoundError(PDF_PATH)
+
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    with pdfplumber.open(PDF_PATH) as pdf:
+        page = pdf.pages[7]
+        words = [
+            w for w in page.extract_words(x_tolerance=2, y_tolerance=3)
+            if 122 <= w["top"] <= 240
+        ]
+
+    rows = []
+    for w in sorted(words, key=lambda x: x["top"]):
+        if not rows or abs(w["top"] - rows[-1]["y"]) > 4.0:
+            rows.append({"y": w["top"], "words": [w]})
+        else:
+            rows[-1]["words"].append(w)
+
+    def _fmt_flops(tokens: list[str]) -> str | None:
+        if not tokens:
+            return None
+        joined = " ".join(tokens).replace("1018", "10^18").replace("1019", "10^19")
+        joined = joined.replace("1020", "10^20").replace("1021", "10^21")
+        return joined
+
+    extracted = []
+    for r in rows:
+        ws = sorted(r["words"], key=lambda x: x["x0"])
+        model = " ".join(w["text"] for w in ws if w["x0"] < 280).strip()
+        bleu_en_de = " ".join(w["text"] for w in ws if 285 <= w["x0"] < 325).strip() or None
+        bleu_en_fr = " ".join(w["text"] for w in ws if 325 <= w["x0"] < 375).strip() or None
+        flops_en_de = _fmt_flops([w["text"] for w in ws if 375 <= w["x0"] < 428])
+        flops_en_fr = _fmt_flops([w["text"] for w in ws if 428 <= w["x0"] < 480])
+
+        # Sur les deux dernières lignes du Tableau 2, le coût FLOPs est centré (x0 ~ 407..430)
+        training_cost = None
+        if model.startswith("Transformer"):
+            training_cost = _fmt_flops([w["text"] for w in ws if 380 <= w["x0"] < 475])
+            flops_en_de = None
+            flops_en_fr = None
+
+        if model:
+            row_dict = {
+                "model": model,
+                "BLEU_EN_DE": bleu_en_de,
+                "BLEU_EN_FR": bleu_en_fr,
+                "Training_Cost_FLOPs_EN_DE": flops_en_de,
+                "Training_Cost_FLOPs_EN_FR": flops_en_fr,
+            }
+            if training_cost is not None:
+                row_dict["Training_Cost_FLOPs"] = training_cost
+            extracted.append(row_dict)
+
+    json_path = OUTPUT_DIR / "table_2.json"
+    json_path.write_text(json.dumps(extracted, indent=4, ensure_ascii=False), encoding="utf-8")
+    return extracted
+
+
 if __name__ == "__main__":
+    extract_table_2()
     extract_table()

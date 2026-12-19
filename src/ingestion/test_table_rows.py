@@ -1,7 +1,7 @@
 
 import pdfplumber
 
-PDF_PATH = "data/pdf/attention_is_all_you_need.pdf"
+PDF_PATH = "data/pdf/archive/attention_is_all_you_need.pdf"
 
 # Positions horizontales approximatives des colonnes
 COLUMNS = {

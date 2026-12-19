@@ -20,7 +20,7 @@ QUERY_IMAGES_DIR = DATA_DIR / "queries"     # images envoyées par l'utilisateur
 CHROMA_DIR = DATA_DIR / "chroma_db"
 REPORTS_DIR = PROJECT_ROOT / "reports"
 
-DEFAULT_PDF = PDF_DIR / "attention_is_all_you_need.pdf"
+DEFAULT_PDF = PDF_DIR / "compressors" / "manuals" / "atlas_copco_compressed_air_manual.pdf"
 
 # --- Modèle d'embedding multimodal (CLIP via open_clip) -------------------
 CLIP_MODEL_NAME = os.getenv("CLIP_MODEL_NAME", "ViT-B-32")

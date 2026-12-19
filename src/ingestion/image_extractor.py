@@ -6,7 +6,7 @@ import pymupdf
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-PDF_PATH = PROJECT_ROOT / "data/pdf/attention_is_all_you_need.pdf"
+PDF_PATH = PROJECT_ROOT / "data/pdf/archive/attention_is_all_you_need.pdf"
 OUTPUT_DIR = PROJECT_ROOT / "data/images"
 
 

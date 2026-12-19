@@ -40,33 +40,35 @@ def _query_image() -> str:
 
 # expected_pages : pages où se trouve l'information (vérité terrain)
 SCENARIOS = [
-    {"nom": "Texte — attention multi-têtes",
+    {"nom": "TEST 1 — Attention multi-têtes",
      "question": "D'après Attention Is All You Need, pourquoi le Transformer utilise-t-il "
                  "une attention multi-têtes plutôt qu'une seule tête ?",
-     "attendu": {"outil": "retriever_tool", "pages": [4, 5]}},
-    {"nom": "Tableau — scores BLEU",
-     "question": "Quels scores BLEU obtient le Transformer (big) sur WMT 2014 "
-                 "anglais-allemand et anglais-français ?",
-     "attendu": {"outil": "retriever_tool", "pages": [8, 1]}},
-    {"nom": "Figure — recherche texte -> image",
-     "question": "Retrouve la figure qui montre le Scaled Dot-Product Attention et "
+     "attendu": {"outils": ["text_retriever_tool", "retriever_tool"], "pages": [4, 5]}},
+    {"nom": "TEST 2 — Mise à l'échelle QK^T / sqrt(dk)",
+     "question": "Pourquoi divise-t-on le produit scalaire QK^T par racine carrée de dk "
+                 "dans le Scaled Dot-Product Attention ?",
+     "attendu": {"outils": ["text_retriever_tool", "retriever_tool"], "pages": [4]}},
+    {"nom": "TEST 3 — Comparaison Transformer Base vs Big (Tableau 2)",
+     "question": "Compare le Transformer (base) et le Transformer (big) selon le tableau 2 "
+                 "(scores BLEU EN-DE, EN-FR et coût d'entraînement).",
+     "attendu": {"outils": ["table_retriever_tool", "retriever_tool"], "pages": [8]}},
+    {"nom": "TEST 4 — Figure 1 architecture Transformer",
+     "question": "Explique la figure 1 de l'architecture Transformer (encodeur et décodeur).",
+     "attendu": {"outils": ["figure_search_tool", "text_retriever_tool", "retriever_tool"], "pages": [3]}},
+    {"nom": "TEST 5 — Retrouver une illustration par requête textuelle",
+     "question": "Retrouve l'illustration qui montre le Scaled Dot-Product Attention et "
                  "explique les opérations représentées.",
-     "attendu": {"outil": "retriever_tool", "pages": [4]}},
-    {"nom": "Hybride — image utilisateur + texte",
-     "question": "Voici une figure. Identifie-la dans le document et explique le rôle "
-                 "de l'encodeur et du décodeur en citant les pages.",
+     "attendu": {"outils": ["figure_search_tool", "retriever_tool"], "pages": [4]}},
+    {"nom": "TEST 6 — Analyse d'une image fournie par l'utilisateur",
+     "question": "Voici une figure. Analyse-la et identifie à quelle figure et quelle page du document elle correspond.",
      "image": "__QUERY_IMAGE__",
-     "attendu": {"outil": "image_retriever_tool", "pages": [3]}},
-    {"nom": "Hybride — comparaison multi-recherches",
-     "question": "Compare le rôle de l'attention multi-têtes et de l'encodage positionnel "
-                 "sinusoïdal. Fais une recherche séparée pour chacun.",
-     "attendu": {"outil": "retriever_tool", "pages": [4, 5, 6]}},
-    {"nom": "Information absente",
+     "attendu": {"outils": ["analyser_image_tool", "image_retriever_tool"], "pages": [3]}},
+    {"nom": "TEST 7 — Information absente (pas d'hallucination)",
      "question": "Selon cet article, quelle précision GPT-4 obtient-il sur le benchmark MMLU ?",
-     "attendu": {"outil": "retriever_tool", "pages": []}},
-    {"nom": "Hors sujet (pas d'outil attendu)",
+     "attendu": {"outils": ["text_retriever_tool", "table_retriever_tool", "retriever_tool"], "pages": []}},
+    {"nom": "TEST 10 — Salutation hors sujet (aucun outil)",
      "question": "Bonjour ! Qui es-tu et que peux-tu faire ?",
-     "attendu": {"outil": None, "pages": []}},
+     "attendu": {"outils": [], "pages": []}},
 ]
 
 
@@ -76,10 +78,12 @@ def evaluate(scenario: dict, result: dict) -> dict:
     pages = sorted({s["page"] for st in result["steps"] if st["kind"] == "observation"
                     for s in st["data"].get("sources", [])})
     expected = scenario["attendu"]
-    cited = sorted({int(p) for p in re.findall(r"p\.\s*(\d+)", result["answer"])})
+    cited = sorted({int(p) for p in re.findall(r"(?:p\.|page)\s*(\d+)", result["answer"], flags=re.I)})
+    allowed = expected["outils"]
+    decision_ok = any(t in allowed for t in tools) if allowed else not tools
     return {
         "outils": tools,
-        "decision_ok": (expected["outil"] in tools) if expected["outil"] else not tools,
+        "decision_ok": decision_ok,
         "pages_recuperees": pages,
         "page_attendue_trouvee": (any(p in pages for p in expected["pages"])
                                   if expected["pages"] else None),

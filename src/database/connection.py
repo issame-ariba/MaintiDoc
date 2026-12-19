@@ -1,4 +1,5 @@
 import os
+import re
 from pathlib import Path
 
 import psycopg
@@ -10,8 +11,28 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 # Charger les variables du fichier .env
 load_dotenv(PROJECT_ROOT / ".env")
 
+# Mots de passe par défaut interdits (valeurs faibles / exemples)
+_FORBIDDEN_DEFAULT_PASSWORDS = {
+    "change_me", "password", "admin", "root", "postgres",
+    "", None,
+}
 
-def get_connection():
+
+def _validate_db_password(password: str | None) -> None:
+    """Rejeter les mots de passe par défaut ou absents."""
+    if password is None or str(password).strip() == "":
+        raise ValueError(
+            "DB_PASSWORD est requis. Fournir une valeur via le fichier .env "
+            "ou la variable d'environnement DB_PASSWORD (jamais de valeur par défaut)."
+        )
+    if str(password).strip().lower() in _FORBIDDEN_DEFAULT_PASSWORDS:
+        raise ValueError(
+            f"DB_PASSWORD utilise une valeur par défaut interdite ({password!r}). "
+            "Veuillez définir un mot de passe fort et unique."
+        )
+
+
+def get_connection(dbname: str | None = None, connect_timeout: int = 5):
     """Créer une connexion à la base PostgreSQL MaintiDoc."""
 
     required_vars = [
@@ -29,10 +50,13 @@ def get_connection():
             f"Variables manquantes dans .env : {', '.join(missing)}"
         )
 
+    _validate_db_password(os.getenv("DB_PASSWORD"))
+
     return psycopg.connect(
         host=os.getenv("DB_HOST"),
         port=int(os.getenv("DB_PORT")),
-        dbname=os.getenv("DB_NAME"),
+        dbname=dbname or os.getenv("DB_NAME"),
         user=os.getenv("DB_USER"),
         password=os.getenv("DB_PASSWORD"),
+        connect_timeout=connect_timeout,
     )

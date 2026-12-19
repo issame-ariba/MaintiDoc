@@ -24,6 +24,7 @@ from src.config import (
     CLIP_MODEL_NAME,
     CLIP_PRETRAINED,
 )
+from src.utils.paths import resolve_project_path
 
 
 class ClipEmbedder:
@@ -92,7 +93,10 @@ class ClipEmbedder:
         if isinstance(image, Image.Image):
             tensor = self.preprocess(image.convert("RGB"))
         else:
-            with Image.open(image) as img:
+            image_path = resolve_project_path(image)
+            if image_path is None or not image_path.is_file():
+                raise FileNotFoundError(f"Image introuvable pour CLIP : {image}")
+            with Image.open(image_path) as img:
                 tensor = self.preprocess(img.convert("RGB"))
         encoded = self.model.encode_image(tensor.unsqueeze(0).to(self.device)).float()
         return self._normalize(encoded).cpu().tolist()[0]
