@@ -4,7 +4,7 @@ Date : 2026-12-20 · Branche : `feature/security-auth` (commits locaux, **rien n
 Conformité exigence par exigence : `docs/AUDIT_CONFORMITE_PROFESSEUR.md`.
 Rapports générés : `reports/EVALUATION_REPORT.md`, `reports/RERANKER_METRICS.md`, `reports/QDRANT_BGE_METRICS.md`.
 
-> État final du 20/12/2026 (vérification complète avant publication) : sections 7 et 8. Conclusion : **OUI, MAIS**.
+> État final du 20/12/2026 : sections 7 à 9. Conclusion : **PRÊT AVEC QUELQUES LIMITES DOCUMENTÉES**. Branche à remettre : `publish/clean`.
 
 ## 1. Problèmes trouvés à l'audit
 
@@ -288,6 +288,36 @@ touchés.
 - Déjà public sur `origin/main`, non bloquant : `docs/demo_maintidoc.mp4` (10,4 Mo), captures `docs/screens`, PDF
   « Attention is all you need » (article libre d'accès).
 - Auteur des commits : nom et adresse git de l'utilisateur, publiés avec le dépôt (comportement normal de GitHub).
+
+
+## 9. Vérification sur une installation entièrement neuve (branche `publish/clean`)
+
+Clone neuf de `publish/clean`, sans aucun fichier venant de l'ordinateur de développement : nouvel environnement
+Python, `.env` neuf (secrets générés pour le test), PostgreSQL/pgvector et Qdrant **vides** (conteneurs temporaires),
+image Docker construite avec le `Dockerfile` principal, volume de données neuf.
+
+| Étape | Résultat réel |
+|---|---|
+| Environnement Python (README) | installé ; torch 2.16.0+cpu ; imports FastAPI, LangGraph, MCP, CLIP, Streamlit OK |
+| `scripts.download_manuals` | 3 PDF téléchargés depuis les URL officielles, SHA-256 conformes |
+| Extraction des 3 manuels | 936 images (17 + 634 + 285) **identiques à l'octet** à celles de l'index de référence |
+| Indexation PGVector (`--no-descriptions`) | Grundfos 734 (92 s), Atlas Copco 2 242 (480 s), SKF 18 555 (1 365 s) : 21 531 éléments (référence : 21 774 avec les descriptions Qwen2.5-VL) |
+| Index Qdrant + BGE-M3 | 2 237 passages en ≈ 2,5 min |
+| `pytest` (suite par défaut) | 1er passage : 131 réussis, 3 échecs (tests exigeant les comptes exacts de l'index de référence → corrigés : référence vérifiée à l'élément près, index reconstruit à 2 % près par manuel, vérifié dans les deux cas). 2e passage : 133 réussis, 1 échec intermittent (`test_mcp_tools_use_authenticated_identity`, machine chargée : 13 min au lieu de 4 ; réussi seul et dans son fichier). **Passage final : 134 réussis, 0 échec, 1 ignoré** |
+| `pytest -m llm` (Qwen3, Qwen2.5-VL réels) | **7/7** (1 ignoré) en 27 min : démo Grundfos p. 23, 2 questions imposées Atlas/SKF + 2 autres, agent ReAct, VLM |
+| Image Docker (`Dockerfile`) + pile isolée | construite ; `/health` : postgres ok, 21 531 éléments, Qwen3 + Qwen2.5-VL présents, MCP 6 outils, Qdrant ok 2 237 ; Streamlit 200 |
+| Parcours par rôle sur cette pile | **25/25** |
+| 3 démos via l'API Docker neuve | Grundfos **p. 23** ; Atlas Copco **p. 77, 92** ; SKF **p. 72** — toutes fondées (identiques à l'installation de référence) |
+| Photo de pompe (`/analyze`) | fondée : pompe CR, Grundfos p. 12, 15, 21 |
+
+Corrections issues de cette vérification (commits sur `publish/clean` uniquement) : tests de comptage robustes à un
+index reconstruit ; README : procédure « Installation sur un nouvel ordinateur » testée (dont la copie des fichiers
+extraits dans le volume Docker), structure du projet, questions imposées dans le scénario de démonstration ;
+`docs/raport.md` signalé comme document historique (première itération sur l'article « Attention »).
+
+Non vérifié sur l'installation neuve : descriptions Qwen2.5-VL de toutes les figures (plusieurs heures), bot sur
+Telegram réel (pas de jeton). L'évaluation sur 150 scénarios n'a pas été relancée après ces corrections, qui ne
+touchent que des tests et de la documentation : le dernier résultat (110/150) reste valable pour le code.
 
 ### Lancement
 ```powershell

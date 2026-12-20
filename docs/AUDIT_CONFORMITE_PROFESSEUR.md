@@ -101,5 +101,6 @@ Légende : **Conforme et testé** · **Partiellement conforme** · **Non implém
 | BGE-M3/Qdrant contre sans Qdrant (TEST, 100 requêtes) | nDCG@5 0,378 → 0,456 ; Recall@5 0,46 → 0,61 ; significatif | `reports/QDRANT_BGE_METRICS.md` |
 | Reranker initial contre sans reranker (pipeline) | +0,076 nDCG@5, significatif | `reports/RERANKER_METRICS.md` |
 | Reranker adapté contre initial (pipeline) | −0,028 nDCG@5, significatif : **pas d'amélioration** ; reranking désactivé par défaut | `reports/RERANKER_METRICS.md` |
+| Installation neuve depuis un clone de `publish/clean` | téléchargement + SHA-256, indexation complète, image Docker, `/health` ok, pytest 135, `-m llm` 7/7, parcours 25/25, 3 démos aux mêmes pages | `FINALIZATION_REPORT.md` §9 |
 | Tests automatisés | pytest : 135 réussis (suite par défaut) ; `-m docker` 5/5 ; `-m llm` 7/7 ; parcours par rôle 25/25 | `pytest`, `reports/ACCESS_JOURNEYS.md` |
 | Démos imposées (Qwen3 réel) | Grundfos p. 23 ; Atlas et SKF fondées sur le bon manuel | `tests/test_llm_integration.py` |

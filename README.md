@@ -90,6 +90,50 @@ Les numéros de page cités sont les numéros **physiques du PDF**, ceux qu'affi
 
 ## 3. Lancement (Docker)
 
+### Installation sur un nouvel ordinateur (procédure testée depuis un clone neuf)
+
+Prérequis : Windows avec Docker Desktop, Python 3.12, Ollama ; GPU recommandé pour Qwen3:14b (8 Go de VRAM utilisés ici).
+Les PDF, les fichiers extraits et les bases ne sont pas dans le dépôt : ils sont reconstruits par les étapes suivantes.
+Ces étapes ont été exécutées telles quelles sur un clone neuf de la branche (base et Qdrant vides).
+
+```powershell
+# 1. Environnement Python
+py -3.12 -m venv .venv
+.venv\Scripts\python -m pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
+.venv\Scripts\python -m pip install -r requirements.txt -r requirements-extra.txt
+
+# 2. Configuration : copier puis définir au minimum DB_PASSWORD et MAINTIDOC_SECRET_KEY (valeurs fortes, jamais committées)
+copy .env.example .env
+
+# 3. Modèles locaux (Ollama sur l'hôte, pas dans Docker)
+ollama pull qwen3:14b
+ollama pull qwen2.5vl:3b
+ollama pull bge-m3
+
+# 4. Les 3 manuels, depuis leurs URL officielles, avec contrôle SHA-256
+.venv\Scripts\python -m scripts.download_manuals
+
+# 5. Bases de données
+docker compose up -d postgres qdrant
+
+# 6. Extraction + indexation (mesuré : Grundfos 1,5 min, Atlas Copco 8 min, SKF 23 min ; Qdrant 2,5 min)
+.venv\Scripts\python -m src.indexing.indexer --no-descriptions     # sans --no-descriptions : + descriptions Qwen2.5-VL (bien plus long)
+.venv\Scripts\python -m src.vectorstore.qdrant_bge index
+
+# 7. Application : construire l'image, démarrer, puis copier les fichiers extraits dans le volume partagé
+docker compose up -d --build mcp api streamlit
+docker compose cp data/. api:/app/data/
+docker compose restart mcp api streamlit
+
+# 8. Comptes de démonstration (mots de passe générés dans data\.secrets\demo_accounts.txt, non versionné)
+.venv\Scripts\python -m scripts.create_demo_users
+```
+
+Contrôles : http://localhost:8002/health (tous les contrôles `ok`), http://localhost:8502, puis
+`.venv\Scripts\python -m pytest` et `.venv\Scripts\python -m scripts.verify_journeys`.
+
+### Relancer une installation existante
+
 Prérequis : Docker Desktop et Ollama sur Windows, avec les deux modèles installés.
 
 ```powershell
@@ -179,9 +223,11 @@ Consultez `.env.example`.
 2. Dans **Assistant IA**, mode « Réponse sourcée », posez la question :
    *« Quelles sont les principales opérations de maintenance préventive d'une pompe centrifuge Grundfos ? »*
    La réponse cite `[S1 · Grundfos p. 23]`. Le panneau « Sources citées » montre l'extrait exact de la page 23.
-3. Posez ensuite deux questions sur les autres manuels :
-   - *« Quelles opérations de maintenance sont recommandées pour un système d'air comprimé ? »* (Atlas Copco)
-   - *« Quelles sont les bonnes pratiques de maintenance et de lubrification des roulements ? »* (SKF)
+3. Posez ensuite les deux questions imposées sur les autres manuels :
+   - *« Comment évacuer les condensats d'une installation d'air comprimé Atlas Copco ? »* (cite Atlas Copco p. 77)
+   - *« Comment monter un roulement par chauffage selon le manuel SKF ? »* (cite SKF p. 72)
+   Joignez aussi une photo d'équipement (par exemple une photo de pompe) : Qwen2.5-VL la décrit, puis la réponse
+   cite les pages du manuel correspondant.
 4. Demandez *« Historique de l'équipement PMP-101 »*. Les données viennent du serveur MCP.
 5. Écrivez *« Ouvrir un ticket pour PMP-101 : fuite au niveau de la garniture mécanique »*. L'IA crée une
    proposition au statut BROUILLON.
@@ -266,6 +312,29 @@ L'architecture est décrite dans `docs/ARCHITECTURE.md`.
 | `scripts/describe_missing_figures.py` | Décrit avec Qwen2.5-VL les figures non décrites (ajout seul) |
 | `src/vectorstore/qdrant_bge.py` | Construit l'index Qdrant + BGE-M3 |
 | `src/indexing/indexer.py` | Indexe le corpus (à ne relancer que si le corpus change) |
+
+## 6 bis. Structure du projet
+
+| Dossier / fichier | Contenu |
+|---|---|
+| `app.py`, `app_pages/` | Interface Streamlit multipage (assistant, recherche, conversations, tickets, historique, corpus, état) |
+| `src/api/` | API FastAPI (authentification JWT, rôles, `/ask`, `/analyze`, tickets, workflow, santé) |
+| `src/retrieval/`, `src/vectorstore/`, `src/embeddings/` | Recherche hybride (PGVector/CLIP + plein texte + Qdrant/BGE-M3), fusion RRF |
+| `src/ingestion/`, `src/indexing/`, `src/multimodal/` | Extraction PDF (PyMuPDF, LlamaIndex, OCR), indexation, descriptions d'images Qwen2.5-VL |
+| `src/rag/` | Chaîne RAG LangChain, sorties structurées Pydantic, citations vérifiées, analyse de photo |
+| `src/agent/` | Workflow LangGraph (`interrupt()` de validation humaine), agent ReAct, agent `create_agent` + middlewares |
+| `src/mcp/` | Serveur MCP (FastMCP, Streamable HTTP / STDIO) et client |
+| `src/maintenance/` | Tickets (BROUILLON → EN ATTENTE → VALIDÉ/REFUSÉ), historique, garantie |
+| `src/security/`, `src/database/` | Jetons d'approbation, détection d'injection, utilisateurs, connexion PostgreSQL |
+| `src/reranking/`, `src/evaluation/` | Reranker (jeu d'adaptation, entraînement, comparaison) ; évaluation sur 150 scénarios |
+| `src/bot/` | Bot Telegram (client de l'API) |
+| `scripts/` | Téléchargement des manuels, comptes de démonstration, parcours par rôle, outils ponctuels |
+| `tests/` | Tests pytest (marqueurs `llm` et `docker` pour les tests lents) |
+| `data/pdf/metadata/documents_manifest.json` | Sources officielles et SHA-256 des 3 manuels (les PDF ne sont pas versionnés) |
+| `reports/` | Rapports mesurés (évaluation, reranker, Qdrant, parcours d'accès) |
+| `docs/` | Architecture, audit de conformité, vidéo de démonstration, captures |
+| `docker-compose.yml`, `Dockerfile` | Déploiement (PostgreSQL+pgvector, Qdrant, MCP, API, Streamlit) |
+| `requirements*.txt` | Dépendances (`requirements-lock.txt` : versions exactes de l'image validée) |
 
 ## 7. Limites connues
 

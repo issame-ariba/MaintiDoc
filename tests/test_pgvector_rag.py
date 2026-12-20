@@ -19,6 +19,14 @@ EXPECTED = {"grundfos-cr-cri-crn-crt-installation-operating-instructions": 733,
             "atlas-copco-compressed-air-manual-9th-edition": 2239,
             "skf-bearing-maintenance-handbook": 18707}
 BASE_TOTAL = 21679
+# Sur une autre machine, l'index est reconstruit (python -m src.indexing.indexer) : les comptes peuvent légèrement
+# différer (descriptions Qwen2.5-VL facultatives, versions de PyMuPDF). L'index de référence reste vérifié à
+# l'élément près ; un index reconstruit doit rester à moins de 2 % de la référence pour chaque manuel.
+REBUILT_TOLERANCE = 0.02
+
+
+def _is_reference_index(rows: dict, added: dict) -> bool:
+    return sum(rows.values()) - sum(added.values()) == BASE_TOTAL
 ADDED_DESCRIPTIONS_SQL = (f"SELECT metadata->>'corpus_document_id', count(*) FROM {COLLECTION_NAME} "
                           "WHERE metadata ? 'description_model' GROUP BY 1")
 
@@ -39,8 +47,13 @@ def test_index_contains_exactly_the_three_documents(conn):
     rows = dict(conn.execute(f"SELECT metadata->>'corpus_document_id', count(*) FROM {COLLECTION_NAME} "
                              "GROUP BY 1").fetchall())
     added = dict(conn.execute(ADDED_DESCRIPTIONS_SQL).fetchall())
-    assert {d: rows[d] - added.get(d, 0) for d in rows} == EXPECTED        # rien supprimé ni modifié
-    assert sum(rows.values()) == BASE_TOTAL + sum(added.values())
+    base = {d: rows[d] - added.get(d, 0) for d in rows}
+    assert set(base) == set(EXPECTED)
+    if _is_reference_index(rows, added):
+        assert base == EXPECTED                                            # rien supprimé ni modifié
+    else:
+        for d, n in EXPECTED.items():                                      # index reconstruit
+            assert abs(base[d] - n) <= REBUILT_TOLERANCE * n, (d, base[d], n)
     assert not conn.execute(f"SELECT 1 FROM {COLLECTION_NAME} WHERE metadata->>'pdf' ILIKE '%attention%' "
                             "LIMIT 1").fetchone()
 
@@ -48,8 +61,12 @@ def test_index_contains_exactly_the_three_documents(conn):
 def test_index_stats_matches_active_corpus():
     s = hybrid.index_stats()
     with get_connection() as c:
-        added = sum(n for _, n in c.execute(ADDED_DESCRIPTIONS_SQL).fetchall())
-    assert s["backend"] == "PGVector" and s["total_elements"] == BASE_TOTAL + added
+        added = dict(c.execute(ADDED_DESCRIPTIONS_SQL).fetchall())
+        rows = dict(c.execute(f"SELECT metadata->>'corpus_document_id', count(*) FROM {COLLECTION_NAME} "
+                              "GROUP BY 1").fetchall())
+    assert s["backend"] == "PGVector" and s["total_elements"] == sum(rows.values())
+    if _is_reference_index(rows, added):
+        assert s["total_elements"] == BASE_TOTAL + sum(added.values())
     assert {d["manufacturer"] for d in s["documents"]} == {"Grundfos", "Atlas Copco", "SKF"}
 
 

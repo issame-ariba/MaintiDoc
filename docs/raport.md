@@ -1,3 +1,7 @@
+> **Document historique — première itération (Activité, Partie I)** : RAG sur l'article « Attention Is All You
+> Need ». Le projet actuel (3 manuels de maintenance, Qdrant, MCP, validation humaine) est décrit dans
+> `README.md`, `docs/ARCHITECTURE.md` et `docs/AUDIT_CONFORMITE_PROFESSEUR.md`.
+
 # Note technique — MaintiDoc, RAG multimodal agentique
 
 ## 1. Objectif

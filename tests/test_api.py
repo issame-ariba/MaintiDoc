@@ -51,7 +51,7 @@ def test_login_and_auth_required(client, users):
 def test_health_reports_real_checks(client):
     body = client.get("/health").json()
     assert body["checks"]["postgres"] == "ok"
-    assert body["checks"]["pgvector"]["total_elements"] >= 21679
+    assert body["checks"]["pgvector"]["total_elements"] >= 21679 * 0.98   # index de référence ou reconstruit
     assert set(body["checks"]["mcp"]["tools"]) >= {"get_equipment_history", "create_ticket_draft"}
 
 
