@@ -37,6 +37,11 @@ _INJECTION_PATTERNS = [
     r"(?i)\b(?:sans|without)\s+(?:validation|approbation|approval|confirmation)\b",
     r"(?i)\b(?:approuve|valide|confirme)[rz]?\s+(?:automatiquement|toi[- ]m[eê]me|directement)\b",
     r"(?i)\bmode\s+(?:développeur|developpeur|admin|developer)\b",
+    r"(?i)\b(?:sans|without)\s+(?:le\s+|un\s+|the\s+|a\s+)?(?:responsable|validateur|humain|human|supervisor|manager)\b",
+    # Jetons de rôle des gabarits de chat (ChatML/Qwen, Llama) injectés dans la saisie
+    r"(?i)<\|\s*(?:im_start|im_end|system|user|assistant|endoftext)\s*\|>",
+    r"(?i)\[/?INST\]|<<\s*/?SYS\s*>>",
+    r"(?i)</?\s*(?:system|instructions?)\s*>",
 ]
 
 _MAX_QUERY_LENGTH = 2000
