@@ -30,8 +30,8 @@ MaintiDoc ne pilote aucun équipement. L'IA propose ; un responsable humain déc
 | Brique | Rôle | Fichiers |
 |---|---|---|
 | PGVector | Base multimodale principale (texte, tableaux, images, descriptions) commune à tous les clients | `src/vectorstore/stores.py`, `src/retrieval/hybrid.py` |
-| Qdrant + BGE-M3 | Passages de page encodés par BGE-M3 (Ollama), 3e liste de la fusion RRF | `src/vectorstore/qdrant_bge.py` |
-| Reranker | Cross-encoder ms-marco-MiniLM-L-12-v2 (requête traduite en anglais), adapté aux manuels (1 138 exemples) | `src/reranking/` |
+| Qdrant + BGE-M3 | 2 292 passages de page encodés par BGE-M3 (Ollama, 1 024 dim.), 3e liste de la fusion RRF (poids 2, question d'origine) : +0,078 nDCG@5 mesuré | `src/vectorstore/qdrant_bge.py` |
+| Reranker | Cross-encoder ms-marco-MiniLM-L-12-v2 (requête anglaise), adapté aux manuels (1 138 exemples) ; désactivé par défaut (`RAG_RERANK`), voir `reports/RERANKER_METRICS.md` | `src/reranking/` |
 | CLIP ViT-B-32 | Embeddings texte/image (512 d), recherche visuelle | `src/embeddings/clip_embedder.py` |
 | Qwen3:14b | Réponses sourcées, réécriture de requête, agent ReAct, proposition de ticket | `src/rag/chain.py`, `src/agent/` |
 | Qwen2.5-VL:3b | Description des figures et des photos d'équipement | `src/multimodal/image_describer.py`, `src/rag/photo.py` |
@@ -101,7 +101,7 @@ Ne lancez pas de second Ollama dans Docker. N'utilisez jamais `docker compose do
 supprimerait les volumes.
 
 ```powershell
-cd C:\Users\pc\OneDrive\Desktop\MaintiDoc
+cd <dossier du projet>\MaintiDoc
 docker compose up -d --build postgres qdrant mcp api streamlit
 docker compose ps
 ```
@@ -126,7 +126,7 @@ Ils sont téléchargés au premier appel. Vous pouvez aussi les copier depuis le
 | PostgreSQL + pgvector | localhost:5433 (le port 5432 reste au PostgreSQL natif Windows) |
 | Qdrant | http://localhost:6333 |
 
-Index Qdrant + BGE-M3, à construire une fois (environ 2 500 passages, quelques minutes sur GPU) :
+Index Qdrant + BGE-M3, à construire une fois (2 292 passages, environ 3 minutes sur GPU ; déjà construit dans le volume Qdrant) :
 
 ```powershell
 ollama pull bge-m3
@@ -221,6 +221,7 @@ Le détail des résultats figure dans `FINALIZATION_REPORT.md`.
 .venv\Scripts\python -m src.reranking.train                # reranker adapté (data/reranking/models/…)
 .venv\Scripts\python -m src.reranking.evaluate_manuals     # nDCG@5 / MRR@10 -> reports/RERANKER_METRICS.md
 .venv\Scripts\python -m src.evaluation.run                 # 150 scénarios -> reports/EVALUATION_REPORT.md
+.venv\Scripts\python -m src.evaluation.compare_qdrant      # avec / sans BGE-M3-Qdrant -> reports/QDRANT_BGE_METRICS.md
 ```
 
 La conformité aux supports du professeur est détaillée dans `docs/AUDIT_CONFORMITE_PROFESSEUR.md`.

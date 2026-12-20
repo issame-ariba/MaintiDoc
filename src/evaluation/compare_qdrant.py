@@ -39,7 +39,9 @@ def run(rows: list[dict], qdrant: bool, rerank: str) -> dict:
         failures += int(bool(res.timings_ms.get("qdrant_failed")))
         ranked = list(dict.fromkeys(f"{s['doc_id']}#p{s['page']}" for s in res.sources))
         rankings.append((ranked, {f"{r['doc_id']}#p{r['page']}": 1.0}))
-    return {"nDCG@5": round(statistics.mean(ndcg_at_k(x, rel, 5) for x, rel in rankings), 4),
+    per_n = [ndcg_at_k(x, rel, 5) for x, rel in rankings]
+    per_m = [mrr_at_k(x, rel, 10) for x, rel in rankings]
+    return {"nDCG@5": round(statistics.mean(per_n), 4), "_per_query_ndcg5": per_n, "_per_query_mrr10": per_m,
             "MRR@10": round(statistics.mean(mrr_at_k(x, rel, 10) for x, rel in rankings), 4),
             "Recall@5": round(statistics.mean(recall_at_k(x, rel, 5) for x, rel in rankings), 4),
             "n_queries": len(rankings), "latency_ms_p50": round(statistics.median(lat)),
@@ -57,20 +59,36 @@ def main(limit: int | None = None, rerank_modes: tuple[str, ...] = ("none",)) ->
         for q in (False, True):
             name = f"{'pgvector+qdrant' if q else 'pgvector'} / rerank={rr}"
             results[name] = run(rows, q, rr)
-            print(name, results[name], flush=True)
-    report = {"date": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-              "qdrant": qdrant_bge.stats(), "results": results}
+            print(name, {k: v for k, v in results[name].items() if not k.startswith("_")}, flush=True)
+    from src.reranking.evaluate_manuals import paired_bootstrap
+    from src.retrieval import hybrid
+
+    deltas = {}
+    for rr in rerank_modes:
+        a, b = results[f"pgvector / rerank={rr}"], results[f"pgvector+qdrant / rerank={rr}"]
+        deltas[rr] = {m: paired_bootstrap(a[f"_per_query_{m}"], b[f"_per_query_{m}"]) for m in ("ndcg5", "mrr10")}
+    report = {"date": datetime.now(timezone.utc).isoformat(timespec="seconds"), "qdrant": qdrant_bge.stats(),
+              "fusion": {"qdrant_weight": hybrid.QDRANT_WEIGHT, "qdrant_query": hybrid.QDRANT_QUERY},
+              "results": results, "qdrant_vs_pgvector": deltas}
     REPORT_JSON.parent.mkdir(parents=True, exist_ok=True)
     REPORT_JSON.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
     lines = ["# Apport de BGE-M3 / Qdrant dans la recherche hybride", "",
              f"Généré le {report['date']} par `python -m src.evaluation.compare_qdrant`.", "",
              f"- Collection Qdrant : `{report['qdrant']}`.",
+             f"- Fusion : poids RRF BGE-M3 = {report['fusion']['qdrant_weight']}, requête "
+             f"« {report['fusion']['qdrant_query']} » (réglés sur la partie VAL, jamais sur TEST).",
              "- Jeu : partie TEST du jeu d'adaptation (questions FR/EN issues des 3 manuels, une page pertinente).", "",
              "| Configuration | nDCG@5 | MRR@10 | Recall@5 | Requêtes | Latence médiane | Échecs Qdrant |",
              "|---|---|---|---|---|---|---|"]
     for name, v in results.items():
         lines.append(f"| {name} | {v['nDCG@5']} | {v['MRR@10']} | {v['Recall@5']} | {v['n_queries']} | "
                      f"{v['latency_ms_p50']} ms | {v['qdrant_failures']} |")
+    lines += ["", "Écart « avec Qdrant − sans Qdrant » (bootstrap apparié, 5 000 tirages, IC 95 %) :", "",
+              "| Reranking | Δ nDCG@5 [IC 95 %] | Δ MRR@10 [IC 95 %] |", "|---|---|---|"]
+    for rr, d in deltas.items():
+        n5, m10 = d["ndcg5"], d["mrr10"]
+        lines.append(f"| {rr} | {n5['delta']:+} [{n5['ci95'][0]:+}, {n5['ci95'][1]:+}] | "
+                     f"{m10['delta']:+} [{m10['ci95'][0]:+}, {m10['ci95'][1]:+}] |")
     REPORT_MD.parent.mkdir(parents=True, exist_ok=True)
     REPORT_MD.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return report

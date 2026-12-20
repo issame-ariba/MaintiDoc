@@ -26,6 +26,8 @@ x-app-env: &app-env
   COLLECTION_NAME: ${COLLECTION_NAME:-maintidoc_clip_vit_b32}
   QDRANT_URL: http://qdrant:6333
   HYBRID_QDRANT: ${HYBRID_QDRANT:-auto}
+  QDRANT_WEIGHT: ${QDRANT_WEIGHT:-2}
+  QDRANT_QUERY: ${QDRANT_QUERY:-original}
   RAG_RERANK: ${RAG_RERANK:-none}
   BOT_SERVICE_TOKEN: ${BOT_SERVICE_TOKEN:-}
   MCP_URL: http://mcp:23000/mcp

@@ -133,7 +133,7 @@ def search(query: str, corpus_ids: list[str], k: int = 40) -> list[dict]:
     """Recherche dense BGE-M3 -> lignes au format de hybrid (id, document, metadata)."""
     from qdrant_client.models import FieldCondition, Filter, MatchAny
 
-    vec = embed([query], timeout=30)[0]
+    vec = embed([query], timeout=int(os.getenv("QDRANT_EMBED_TIMEOUT", "30")))[0]
     flt = Filter(must=[FieldCondition(key="corpus_document_id", match=MatchAny(any=corpus_ids))]) if corpus_ids else None
     hits = client().query_points(COLLECTION, query=vec, limit=k, query_filter=flt, with_payload=True).points
     return [{"id": f"qdrant:{h.id}", "document": h.payload["text"], "similarity": h.score,

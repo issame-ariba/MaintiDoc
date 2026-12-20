@@ -36,6 +36,9 @@ def test_api_health_content():
     assert c["ollama"]["url"].startswith("http://host.docker.internal:11434")
     assert c["ollama"]["qwen3:14b"] and c["ollama"]["qwen2.5vl:3b"]
     assert "create_ticket_draft" in c["mcp"]["tools"] and c["mcp"]["url"] == "http://mcp:23000/mcp"
+    q = c["qdrant_bge_m3"]                                    # 3e liste RRF : passages BGE-M3 dans Qdrant
+    assert q["status"] == "ok" and q["points"] > 2000 and q["dimension"] == 1024
+    assert q["url"] == "http://qdrant:6333" and q["used_in_hybrid_search"] is True
 
 
 def test_swagger_and_streamlit_served():

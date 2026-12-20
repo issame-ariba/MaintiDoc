@@ -370,6 +370,8 @@ def translate_query(question: str, use_llm: bool = False, llm=None) -> str:
 
 RERANK_POOL = 20
 HYBRID_QDRANT = os.getenv("HYBRID_QDRANT", "auto")      # auto | on | off
+QDRANT_WEIGHT = int(os.getenv("QDRANT_WEIGHT", "2"))     # poids RRF BGE-M3 (réglé sur VAL : 2 garde la démo Grundfos p. 23)
+QDRANT_QUERY = os.getenv("QDRANT_QUERY", "original")     # original (BGE-M3 multilingue) | en (requête traduite)
 _qdrant_state: dict = {}
 
 
@@ -415,7 +417,8 @@ def search(query: str | None, role: str, *, image_path=None, k: int = 6, rerank:
         try:
             from src.vectorstore import qdrant_bge
 
-            lists.append(qdrant_bge.search(query_en, corpus_ids, candidates))
+            bge_query = query if QDRANT_QUERY == "original" else query_en   # BGE-M3 est multilingue
+            lists += [qdrant_bge.search(bge_query, corpus_ids, candidates)] * QDRANT_WEIGHT
             timings["qdrant_bge_m3_ms"] = round((time.perf_counter() - t) * 1000)
         except Exception as exc:          # Qdrant/BGE-M3 indisponible : fusion sans cette liste
             timings["qdrant_failed"] = 1
