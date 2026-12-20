@@ -9,7 +9,7 @@ IMAGE_FILE = PROJECT_ROOT / IMAGE_RELATIVE
 
 
 def test_relative_and_legacy_windows_paths_resolve_to_project_image():
-    legacy = r"C:\Users\pc\OneDrive\Desktop\MaintiDoc\data\processed\attention_is_all_you_need\images\page_003_image_94.png"
+    legacy = r"C:\Users\utilisateur\Desktop\MaintiDoc\data\processed\attention_is_all_you_need\images\page_003_image_94.png"
 
     assert resolve_project_path(IMAGE_RELATIVE.as_posix()) == IMAGE_FILE.resolve()
     assert resolve_project_path(legacy) == IMAGE_FILE.resolve()

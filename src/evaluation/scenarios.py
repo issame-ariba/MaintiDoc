@@ -74,6 +74,13 @@ def build_scenarios() -> list[Scenario]:
     from src.reranking import manuals
 
     out: list[Scenario] = []
+    if not manuals.DATASET_FILE.is_file():
+        # dataset.jsonl contient des extraits des manuels : non versionné, reconstruit à l'identique depuis le
+        # cache de questions et les manuels extraits (python -m src.reranking.manuals build, sans appel LLM).
+        import warnings
+
+        warnings.warn(f"{manuals.DATASET_FILE} absent : aucun scénario « retrieval ». "
+                      "Lancez `python -m src.reranking.manuals build`.", stacklevel=2)
     rows = manuals.load("test") + manuals.load("val") if manuals.DATASET_FILE.is_file() else []
     seen = set()
     for r in rows:
