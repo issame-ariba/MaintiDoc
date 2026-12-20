@@ -242,7 +242,6 @@ La conformité aux supports du professeur est détaillée dans `docs/AUDIT_CONFO
 - Toutes les figures n'ont pas de description Qwen2.5-VL indexée (Grundfos 16/17 ; Atlas Copco et SKF partielles).
   La recherche visuelle CLIP fonctionne sur toutes les images.
 - L'encodeur CLIP est anglais : les questions sont traduites en mots-clés anglais avant la recherche.
-- L'OCR (Tesseract via PyMuPDF) échoue sous Windows sur un fichier temporaire verrouillé ; il fonctionne sous Linux/Docker.
 - Qwen3:14b et Qwen2.5-VL se partagent 8 Go de VRAM : le VLM est libéré une minute après usage.
 - Les équipements et l'historique sont des données de démonstration.
 - Le bot Telegram est testé contre l'API réelle, mais pas sur Telegram même : aucun jeton de bot n'est configuré.

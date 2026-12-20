@@ -16,6 +16,7 @@ Usage :
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -109,12 +110,12 @@ def extract_pdf(pdf_path: str | Path, output_dir: str | Path | None = None,
                     from src.ingestion.ocr import ocr_image_file
 
                     pix = page.get_pixmap(dpi=200)
-                    with tempfile.NamedTemporaryFile(
-                        suffix=".png", delete=False
-                    ) as tmp:
-                        pix.save(tmp.name)
-                        tmp_path = tmp.name
+                    # Le descripteur est fermé avant l'écriture : sous Windows, un fichier
+                    # ouvert par NamedTemporaryFile ne peut pas être rouvert par pix.save().
+                    fd, tmp_path = tempfile.mkstemp(suffix=".png")
+                    os.close(fd)
                     try:
+                        pix.save(tmp_path)
                         ocr_text = ocr_image_file(tmp_path)
                     finally:
                         Path(tmp_path).unlink(missing_ok=True)
