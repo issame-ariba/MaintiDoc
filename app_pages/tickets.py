@@ -1,5 +1,6 @@
 import streamlit as st
 
+from src.maintenance import approval
 from src.maintenance import tickets as tk
 from src.security.permissions import AuthorizationError
 from src.ui.common import current_user
@@ -15,14 +16,17 @@ if user["role"] not in tk.AUTHOR_ROLES:
             title="Accès en lecture seule", icon=":material/lock:")
     st.stop()
 
-BADGE = {tk.BROUILLON: "gray", tk.EN_ATTENTE: "orange", tk.VALIDE: "green", tk.REFUSE: "red"}
+BADGE = {tk.BROUILLON: "gray", tk.EN_ATTENTE: "orange", tk.VALIDE: "green", tk.REFUSE: "red", tk.ANNULE: "gray"}
 
 
 def run(action, *args, success: str = "", **kwargs):
     try:
-        action(*args, **kwargs)
+        result = action(*args, **kwargs)
         if success:
             st.toast(success, icon=":material/check_circle:")
+        tr = result.get("transmission") if isinstance(result, dict) else None
+        if tr:
+            st.session_state["last_transmission"] = tr
         st.rerun()
     except AuthorizationError as exc:
         st.error(str(exc), icon=":material/block:")
@@ -36,6 +40,15 @@ try:
 except Exception as exc:
     st.error(f"Base de maintenance indisponible : {exc}")
     st.stop()
+
+tr = st.session_state.pop("last_transmission", None)
+if tr:
+    if tr.get("work_order"):
+        st.success(f"Ordre de travail **{tr['work_order']}** créé par le service de maintenance (outil MCP "
+                   f"create_ticket, jeton d'approbation vérifié).", icon=":material/assignment_turned_in:")
+    else:
+        st.warning(f"Ticket validé mais non transmis au service de maintenance : {tr.get('message', tr)}. "
+                   "Utilisez « Transmettre » plus tard.", icon=":material/cloud_off:")
 
 counts = {s: sum(t["status"] == s for t in all_tickets) for s in tk.STATUSES}
 with st.container(horizontal=True):
@@ -116,6 +129,8 @@ for t in shown:
                                               ("recommended_action", "Action recommandée"))}
                         if st.form_submit_button("Enregistrer"):
                             run(tk.update_ticket, user, t["id"], **new, success="Brouillon modifié")
+                if st.button("Annuler", key=f"cancel_{t['id']}", icon=":material/delete:"):
+                    run(tk.cancel_ticket, user, t["id"], success=f"Brouillon #{t['id']} annulé")
         elif t["status"] == tk.EN_ATTENTE:
             if user["role"] != "responsable":
                 st.caption(":material/hourglass_top: En attente de la décision d'un responsable.")
@@ -129,11 +144,21 @@ for t in shown:
                     ok = c1.form_submit_button("Valider", icon=":material/check:", type="primary", width="stretch")
                     ko = c2.form_submit_button("Refuser", icon=":material/close:", width="stretch")
                 if ok:
-                    run(tk.validate_ticket, user, t["id"], comment, t["content_hash"],
+                    run(approval.validate_and_transmit, user, t["id"], comment, t["content_hash"],
                         success=f"Ticket #{t['id']} validé")
                 if ko:
                     run(tk.refuse_ticket, user, t["id"], comment, t["content_hash"],
                         success=f"Ticket #{t['id']} refusé")
+        elif t["status"] == tk.VALIDE:
+            if t.get("work_order"):
+                st.caption(f":material/assignment_turned_in: Ordre de travail **{t['work_order']}** "
+                           f"transmis le {t['transmitted_at']}.")
+            elif t.get("decided_by") == user["email"]:
+                if st.button("Transmettre au service de maintenance (MCP)", key=f"tr_{t['id']}",
+                             icon=":material/cloud_upload:"):
+                    run(approval.retransmit, user, t["id"], success="Transmission demandée")
+            else:
+                st.caption(":material/cloud_off: Validé, pas encore transmis au service de maintenance.")
         elif t["status"] == tk.REFUSE and mine:
             if st.button("Reprendre en brouillon", key=f"revise_{t['id']}", icon=":material/undo:"):
                 run(tk.revise_ticket, user, t["id"], success="Ticket repassé en brouillon")

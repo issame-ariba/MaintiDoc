@@ -37,7 +37,7 @@ from src.security.tokens import issue_actor_assertion
 MCP_URL = os.getenv("MCP_URL", "http://127.0.0.1:23000/mcp")
 MCP_TRANSPORT = os.getenv("MCP_TRANSPORT", "http").lower()
 EXPECTED_TOOLS = {"get_equipment_history", "search_interventions", "get_open_tickets", "create_ticket_draft",
-                  "record_intervention"}
+                  "create_ticket", "record_intervention"}
 
 
 class MCPClientError(RuntimeError):
@@ -155,6 +155,20 @@ def record_intervention(user: dict, equipment_id: str, date: str, symptom: str, 
     return _run(acall_tool(user, "record_intervention", {
         "equipment_id": equipment_id, "date": date, "symptom": symptom, "action": action,
         "technician": technician, "status": status}, **kw))
+
+
+def create_ticket(user: dict, equipment_id: str, title: str, description: str, approval_token: str,
+                  **kw) -> dict:
+    """Ordre de travail d'un ticket validé (jeton d'approbation humaine obligatoire)."""
+    return _run(acall_tool(user, "create_ticket", {
+        "equipment_id": equipment_id, "title": title, "description": description,
+        "approval_token": approval_token}, **kw))
+
+
+def transmit_validated(user: dict, ticket: dict, approval_token: str, **kw) -> dict:
+    """Après validation humaine : transmettre le ticket au service de maintenance via MCP."""
+    return safe_call(create_ticket, user, ticket["equipment_id"], ticket["title"], ticket["description"],
+                     approval_token, **kw)
 
 
 def safe_call(fn, *args, **kwargs) -> dict:

@@ -7,10 +7,15 @@ Implémenté avec FastMCP (SDK MCP officiel, JSON-RPC 2.0). Outils exposés :
     search_interventions(query, equipment_id)    recherche plein texte dans l'historique
     get_open_tickets(equipment_id)               tickets BROUILLON / EN ATTENTE DE VALIDATION
     create_ticket_draft(...)                     proposition de ticket au statut BROUILLON
+    create_ticket(equipment_id, title, description, approval_token)
+                                                 ordre de travail d'un ticket VALIDÉ par un humain
     record_intervention(...)                     enregistrement d'une intervention réalisée
 
 AUCUN outil ne valide un ticket : la validation (EN ATTENTE -> VALIDÉ / REFUSÉ)
 est réservée à un responsable humain, dans Streamlit ou via l'API FastAPI.
+``create_ticket`` exige le jeton d'approbation signé émis par cette validation
+humaine (lié au validateur et au contenu exact, usage unique, idempotent) :
+l'agent LLM ne dispose jamais de ce jeton et ne reçoit pas cet outil.
 Aucun outil ne pilote un équipement industriel.
 
 Transports :
@@ -40,7 +45,7 @@ from src.security.tokens import TokenError, verify_actor_assertion
 MCP_HOST = os.getenv("MCP_HOST", "0.0.0.0")
 MCP_PORT = int(os.getenv("MCP_PORT", "23000"))
 TOOL_NAMES = ("get_equipment_history", "search_interventions", "get_open_tickets", "create_ticket_draft",
-              "record_intervention")
+              "create_ticket", "record_intervention")
 
 mcp = FastMCP(
     name="maintidoc-maintenance",
@@ -152,6 +157,31 @@ def create_ticket_draft(equipment_id: str, title: str, description: str, ctx: Co
                                   recommended_action=recommended_action, priority=priority, origin="agent_ia")
         return {"status": "draft_created", "ticket": _brief(t),
                 "next_step": "L'auteur doit vérifier puis soumettre le brouillon ; un responsable humain décide."}
+
+    return _guard(run)
+
+
+@mcp.tool()
+def create_ticket(equipment_id: str, title: str, description: str, approval_token: str, ctx: Context) -> dict:
+    """Créer l'ordre de travail d'un ticket APPROUVÉ par un responsable humain.
+
+    Exige le jeton d'approbation émis lors de la validation humaine : il est lié
+    au validateur (qui doit être l'appelant), à l'équipement, au titre et à la
+    description exacts, expire après 15 minutes et n'est utilisable qu'une fois.
+    Rejouer le même jeton renvoie le même ordre de travail (aucun doublon).
+
+    Args:
+        equipment_id: identifiant de l'équipement (ex. "PMP-101").
+        title: titre exact du ticket validé.
+        description: description exacte du ticket validé.
+        approval_token: jeton d'approbation humaine (jamais fourni par un LLM).
+    """
+    def run():
+        r = tickets.register_approved_ticket(_actor_from_context(ctx), equipment_id, title, description,
+                                             approval_token)
+        t = r["ticket"]
+        return {"status": r["status"], "idempotent": r["idempotent"], "work_order": t["work_order"],
+                "ticket": {**_brief(t), "work_order": t["work_order"], "transmitted_at": t["transmitted_at"]}}
 
     return _guard(run)
 

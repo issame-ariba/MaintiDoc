@@ -15,6 +15,7 @@ Maintenance (serveur MCP réel, identité signée fixée par le backend) :
     search_interventions_mcp_tool    recherche dans l'historique
     get_open_tickets_mcp_tool        tickets BROUILLON / EN ATTENTE
     prepare_ticket_draft_tool        proposition de ticket au statut BROUILLON
+    consulter_garantie_tool          outil LOCAL (base MaintiDoc) : état de garantie (catégorie SAV « Garantie »)
 
 L'identité de l'utilisateur ne figure dans AUCUN argument : elle provient du
 contexte authentifié (src.security.permissions.get_auth_context). Aucun outil
@@ -258,6 +259,24 @@ def prepare_ticket_draft_tool(equipment_id: str, title: str, description: str, s
                 probable_cause=probable_cause, recommended_action=recommended_action, priority=priority)
 
 
+@tool
+def consulter_garantie_tool(equipment_id: str) -> str:
+    """Consulter l'état de GARANTIE d'un équipement (outil local, catégorie SAV « Garantie »).
+
+    À utiliser pour les questions de garantie / SAV / prise en charge fournisseur, pas pour la
+    documentation technique. Données de démonstration fictives.
+
+    Args:
+        equipment_id: identifiant de l'équipement (ex. "PMP-101").
+    """
+    from src.maintenance.warranty import consulter_garantie
+
+    try:
+        return json.dumps(consulter_garantie(_user(), equipment_id), ensure_ascii=False)
+    except Exception as exc:
+        return json.dumps({"status": "error", "message": str(exc)}, ensure_ascii=False)
+
+
 TOOLS = [
     search_manuals_tool,
     table_retriever_tool,
@@ -268,6 +287,7 @@ TOOLS = [
     get_page_context_tool,
     get_equipment_history_mcp_tool,
     search_interventions_mcp_tool,
+    consulter_garantie_tool,
     get_open_tickets_mcp_tool,
     prepare_ticket_draft_tool,
 ]

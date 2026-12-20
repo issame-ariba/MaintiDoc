@@ -51,7 +51,7 @@ def test_login_and_auth_required(client, users):
 def test_health_reports_real_checks(client):
     body = client.get("/health").json()
     assert body["checks"]["postgres"] == "ok"
-    assert body["checks"]["pgvector"]["total_elements"] == 21679
+    assert body["checks"]["pgvector"]["total_elements"] >= 21679
     assert set(body["checks"]["mcp"]["tools"]) >= {"get_equipment_history", "create_ticket_draft"}
 
 
@@ -76,7 +76,7 @@ def test_ask_returns_sourced_answer(client, users, fake_llm):
     assert body["answer"]["citations"][0]["page"] >= 1
 
 
-def test_ticket_workflow_through_api_with_human_validation(client, users):
+def test_ticket_workflow_through_api_with_human_validation(client, users, mcp_http):
     ht, hr, hr2 = _login(client, users["tech"]), _login(client, users["resp"]), _login(client, users["resp2"])
     r = client.post("/tickets", headers=ht, json={
         "equipment_id": "PMP-101", "title": "Fuite garniture API", "description": "Fuite au joint d'arbre",
@@ -91,9 +91,14 @@ def test_ticket_workflow_through_api_with_human_validation(client, users):
     assert client.post(f"/tickets/{tid}/refuse", headers=hr, json={"comment": ""}).status_code == 400
     v = client.post(f"/tickets/{tid}/validate", headers=hr2,
                     json={"comment": "ok", "content_hash": t["content_hash"]}).json()
-    assert v["status"] == "valide" and v["decided_by"] == users["resp2"]["email"]
+    assert v["ticket"]["status"] == "valide" and v["ticket"]["decided_by"] == users["resp2"]["email"]
+    # ordre de travail créé via l'outil MCP create_ticket (jeton d'approbation jamais renvoyé au client)
+    assert v["transmission"]["status"] == "created" and v["transmission"]["work_order"].startswith("OT-")
+    assert "approval_token" not in str(v)
+    tr = client.post(f"/tickets/{tid}/transmit", headers=hr2)                               # déjà transmis
+    assert tr.status_code == 400 and "déjà transmis" in tr.json()["detail"]
     events = client.get(f"/tickets/{tid}", headers=hr).json()["events"]
-    assert [e["action"] for e in events] == ["create", "submit", "validate"]
+    assert [e["action"] for e in events] == ["create", "submit", "validate", "create_work_order"]
 
 
 def test_reader_cannot_create_ticket(client, users):

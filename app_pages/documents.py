@@ -6,7 +6,7 @@ from src.config import PROCESSED_DIR
 from src.corpus import load_active_documents
 from src.ui.common import current_user, render_image
 
-current_user()
+user = current_user()
 
 st.title("Corpus documentaire", anchor=False)
 st.caption("Corpus actif limité à trois manuels officiels vérifiés (SHA-256). Le PDF « Attention is all you need » "
@@ -32,6 +32,45 @@ docs = load_active_documents()
 st.dataframe([{"fabricant": d["manufacturer"], "titre": d["title"], "version": d["version"], "pages": d["page_count"],
                "fragments": counts.get(d["filename"], 0), "langue": d["language"], "source": d["source_url"]}
               for d in docs], hide_index=True, column_config={"source": st.column_config.LinkColumn("source")})
+
+with st.expander("Charger un PDF technique (analyse d'extraction, hors corpus actif)", icon=":material/upload_file:"):
+    st.caption("Le PDF est analysé avec le même pipeline que le corpus (LlamaIndex PDFReader + PyMuPDF : texte, "
+               "images, tableaux, OCR local si une page est scannée). Il n'est PAS ajouté au corpus actif, limité "
+               "aux trois manuels vérifiés : l'ajout passe par le manifeste et une réindexation contrôlée.")
+    if user["role"] != "responsable":
+        st.info("Réservé au rôle responsable.", icon=":material/lock:")
+    else:
+        up = st.file_uploader("PDF (20 Mo max)", type=["pdf"], key="pdf_upload")
+        if up is not None and st.button("Analyser le PDF", icon=":material/science:"):
+            import hashlib
+
+            from src.config import DATA_DIR
+            from src.ingestion.extract_pdf import extract_pdf
+
+            data = up.getvalue()
+            if len(data) > 20 * 2**20 or not data.startswith(b"%PDF"):
+                st.error("Fichier refusé : PDF valide de 20 Mo maximum attendu.")
+            else:
+                digest = hashlib.sha256(data).hexdigest()[:16]
+                work = DATA_DIR / "uploads" / "pdf_preview" / digest
+                work.mkdir(parents=True, exist_ok=True)
+                (work / "document.pdf").write_bytes(data)        # nom serveur, jamais celui du client
+                with st.spinner("Extraction en cours…"):
+                    try:
+                        m = extract_pdf(work / "document.pdf", work / "extrait")
+                        c1, c2, c3 = st.columns(3)
+                        c1.metric("Pages", len(m["pages"]))
+                        c2.metric("Images", len(m["images"]))
+                        c3.metric("Tableaux", len(m["tables"]))
+                        st.caption(f"Pages vides (OCR nécessaire) : {m['empty_pages'] or 'aucune'} · "
+                                   f"documents LlamaIndex : {m['llamaindex_documents']}")
+                        first = work / "extrait" / "pages" / "page_001.txt"
+                        if first.is_file():
+                            st.text(first.read_text(encoding="utf-8")[:1500])
+                        for img in m["images"][:4]:
+                            render_image(img.get("path"), f"page {img.get('page')}", width=220)
+                    except Exception as exc:
+                        st.error(f"Extraction impossible : {exc.__class__.__name__}: {exc}")
 
 choice = st.selectbox("Explorer le contenu extrait", [d["filename"] for d in docs],
                       format_func=lambda f: next(d["manufacturer"] for d in docs if d["filename"] == f))

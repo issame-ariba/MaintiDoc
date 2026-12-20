@@ -83,4 +83,5 @@ def render_draft(draft: dict) -> None:
                            ("Cause possible", "probable_cause"), ("Action recommandée", "recommended_action")):
             if draft.get(key):
                 st.markdown(f"*{label}* : {draft[key]}")
-        st.caption("À vérifier puis soumettre depuis la page Tickets. Un responsable humain décidera.")
+        st.caption("À relire : soumettez-la (ou annulez-la) ci-dessous ou depuis la page Tickets. "
+                   "Un responsable humain décidera.")

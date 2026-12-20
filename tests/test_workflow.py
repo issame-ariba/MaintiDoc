@@ -63,6 +63,34 @@ def test_ticket_path_creates_draft_never_validated(run, users):
     stored = tickets.get_ticket(users["resp"], d["id"])
     assert stored["status"] == tickets.BROUILLON and stored["decided_by"] is None
     assert "L'IA ne valide jamais" in r["final"]
+    # interrupt() : le workflow attend la décision humaine explicite
+    assert r["status"] == "awaiting_human" and r["interrupt"]["ticket_id"] == d["id"]
+    assert r["interrupt"]["actions"] == ["submit", "cancel", "keep"]
+
+
+def test_human_review_resume_submit(run, users):
+    r = run(users["tech"], "Ouvrir un ticket pour PMP-101 : vibration anormale du moteur")
+    assert r["status"] == "awaiting_human"
+    done = workflow.resume(users["tech"], r["thread_id"], "submit")
+    assert done["status"] == "done" and done["review"]["status"] == "ok"
+    assert tickets.get_ticket(users["resp"], r["draft"]["id"])["status"] == tickets.EN_ATTENTE
+    assert [e.split(":")[0] for e in done["events"]][-1] == "human_review"
+
+
+def test_human_review_resume_cancel(run, users):
+    r = run(users["tech"], "Ouvrir un ticket pour PMP-101 : bruit de cavitation")
+    done = workflow.resume(users["tech"], r["thread_id"], "cancel")
+    assert tickets.get_ticket(users["resp"], r["draft"]["id"])["status"] == tickets.ANNULE
+    assert "annulée" in done["final"]
+
+
+def test_human_review_only_by_initiator(run, users):
+    r = run(users["tech"], "Ouvrir un ticket pour PMP-101 : échauffement du palier")
+    with pytest.raises(PermissionError):
+        workflow.resume(users["resp"], r["thread_id"], "submit")
+    assert tickets.get_ticket(users["resp"], r["draft"]["id"])["status"] == tickets.BROUILLON
+    with pytest.raises(ValueError):
+        workflow.resume(users["tech"], "fil-inexistant", "submit")
 
 
 def test_ticket_without_equipment_asks_for_it(run, users):
@@ -96,4 +124,31 @@ def test_llm_failure_returns_explicit_error_not_crash(run, users):
 
 def test_mermaid_diagram_exports():
     m = workflow.mermaid()
-    assert "documents" in m and "draft" in m and "approval" not in m
+    assert "documents" in m and "draft" in m and "human_review" in m
+
+
+def test_warranty_category_uses_local_tool_without_rag(run, users):
+    r = run(users["tech"], "La pompe PMP-101 est-elle encore sous garantie ?")
+    assert r["category"] == "Garantie" and r["intent"] == "garantie"
+    assert [e.split(":")[0] for e in r["events"]] == ["understand", "warranty", "respond"]
+    assert r["warranty"]["status"] in ("sous_garantie", "expiree") and r["answer"] is None
+    assert "outil local consulter_garantie" in r["final"]
+
+
+def test_warranty_respects_scope_and_documentation_category(run, users):
+    r = run(users["tech"], "Garantie du compresseur CMP-205 ?")
+    assert r["warranty"]["status"] == "error"                       # hors périmètre du technicien
+    q = run(users["tech"], "Comment lubrifier un roulement SKF ?")
+    assert q["category"] == "Documentation et photo"
+
+
+def test_consulter_garantie_dates():
+    from datetime import date
+
+    from src.maintenance import warranty
+
+    actor = {"email": "x@y", "role": "responsable"}
+    w = warranty.consulter_garantie(actor, "PMP-101", today=date(2026, 12, 19))
+    assert w["end_date"] == "2027-03-15" and w["status"] == "sous_garantie" and w["days_remaining"] == 86
+    w2 = warranty.consulter_garantie(actor, "CMP-205", today=date(2026, 12, 19))
+    assert w2["status"] == "expiree"

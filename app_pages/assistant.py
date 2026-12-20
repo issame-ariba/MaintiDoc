@@ -15,7 +15,8 @@ st.title("Assistant de maintenance", anchor=False)
 st.caption(f"Réponses fondées sur les manuels Grundfos, Atlas Copco et SKF · {LLM_MODEL} / {VLM_MODEL} via Ollama. "
            "MaintiDoc ne pilote aucun équipement.")
 
-MODES = {"workflow": "Réponse sourcée (workflow LangGraph)", "agent": "Agent autonome ReAct (outils + MCP)"}
+MODES = {"workflow": "Réponse sourcée (workflow LangGraph)", "agent": "Agent autonome ReAct (outils + MCP)",
+         "middleware": "Agent LangChain create_agent (middlewares)"}
 with st.container(horizontal=True, vertical_alignment="bottom"):
     mode = st.segmented_control("Mode", list(MODES), format_func=MODES.get, default="workflow", key="chat_mode",
                                 required=True)
@@ -65,6 +66,33 @@ for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
         show_message(msg)
 
+# Workflow LangGraph interrompu (interrupt) : décision humaine explicite sur la proposition
+pending = st.session_state.get("pending_review")
+if pending:
+    with st.container(border=True):
+        st.markdown(f"**:material/pan_tool: Décision requise — proposition #{pending['ticket_id']} "
+                    f"({pending['equipment_id']})** : {pending['title']}")
+        st.caption("Le workflow de l'agent est en pause (interrupt LangGraph) : rien n'est soumis sans votre "
+                   "décision. Une fois soumis, seul un responsable humain peut valider.")
+        labels = {"submit": ("Soumettre pour validation", ":material/send:"),
+                  "keep": ("Garder en brouillon", ":material/edit_note:"),
+                  "cancel": ("Annuler la proposition", ":material/delete:")}
+        with st.container(horizontal=True):
+            for action, (label, icon) in labels.items():
+                if st.button(label, key=f"review_{action}", icon=icon, type="primary" if action == "submit"
+                             else "secondary"):
+                    from src.agent import workflow
+
+                    try:
+                        r = workflow.resume(user, pending["thread_id"], action)
+                        text = (r.get("review") or {}).get("message", "Décision enregistrée.")
+                    except Exception as exc:
+                        text = f"⚠️ Décision non appliquée : {exc}"
+                    st.session_state.pop("pending_review", None)
+                    st.session_state.messages.append({"role": "assistant", "content": text})
+                    conversations.save_message(user["email"], st.session_state.thread_id, "assistant", text, {})
+                    st.rerun()
+
 photo = st.file_uploader("Joindre une photo d'équipement (facultatif)", type=["png", "jpg", "jpeg", "webp"],
                          key="photo")
 question = st.chat_input("Question sur les pompes, compresseurs ou roulements…", submit_mode="disable")
@@ -88,10 +116,27 @@ if question:
                     r = workflow.start(user, question, image_rel)  # un état neuf par question
                     reply.update(content=r["final"] or "", answer=r.get("answer"), draft=r.get("draft"),
                                  trace=r.get("events", []))
+                    if r["status"] == "awaiting_human":
+                        st.session_state["pending_review"] = {
+                            "thread_id": r["thread_id"], "ticket_id": r["interrupt"]["ticket_id"],
+                            "equipment_id": r["interrupt"]["equipment_id"], "title": r["interrupt"]["title"]}
                     status.update(label="Réponse prête", state="complete")
                 except Exception as exc:
                     status.update(label="Erreur", state="error")
                     reply["content"] = f"⚠️ Erreur pendant le traitement : {exc.__class__.__name__}: {exc}"
+        elif mode == "middleware":
+            with st.status("Agent LangChain (create_agent + middlewares)…", expanded=False) as status:
+                try:
+                    from src.agent import middleware_agent
+
+                    out = middleware_agent.ask(question, user)
+                    trace = [f"🛠️ appel de {n}" for n in out["tool_calls"]] + \
+                            [f"⚠️ {e[:160]}" for e in out["tool_errors"]]
+                    reply.update(content=out["answer"] or "_(aucune réponse)_", trace=trace)
+                    status.update(label=f"Terminé — {len(out['tool_calls'])} appel(s) d'outil", state="complete")
+                except Exception as exc:
+                    status.update(label="Erreur", state="error")
+                    reply["content"] = f"⚠️ Erreur de l'agent : {exc.__class__.__name__}: {exc}"
         else:
             trace, sources, figures, answer = [], [], [], ""
             with st.status("L'agent raisonne…", expanded=True) as status:
@@ -129,3 +174,5 @@ if question:
     st.session_state.messages.append(reply)
     conversations.save_message(user["email"], st.session_state.thread_id, "assistant", reply["content"],
                                {k: reply.get(k) for k in ("answer", "draft", "trace", "sources", "figures")})
+    if st.session_state.get("pending_review"):
+        st.rerun()                                     # afficher les boutons de décision

@@ -89,6 +89,8 @@ def users(db):
                                           (emails,)).fetchall()]
         conn.execute("DELETE FROM ticket_events WHERE ticket_id = ANY(%s) OR actor_email = ANY(%s)", (ids, emails))
         conn.execute("DELETE FROM approval_tokens WHERE user_email = ANY(%s)", (emails,))
+        conn.execute("DELETE FROM ticket_approvals WHERE ticket_id = ANY(%s) OR approver_email = ANY(%s)",
+                     (ids, emails))
         conn.execute("DELETE FROM maintenance_tickets WHERE created_by = ANY(%s)", (emails,))
         conn.execute("DELETE FROM ticket_drafts WHERE user_email = ANY(%s)", (emails,))
         conn.execute("DELETE FROM interventions WHERE technicien = ANY(%s) OR technicien LIKE %s",

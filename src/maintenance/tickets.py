@@ -1,9 +1,10 @@
 """
 Tickets d'intervention MaintiDoc — workflow avec validation humaine obligatoire.
 
-    BROUILLON ──submit──▶ EN ATTENTE DE VALIDATION ──validate──▶ VALIDÉ
-        ▲                          │
-        └──────── revise ◀── REFUSÉ ◀──refuse──┘
+    BROUILLON ──submit──▶ EN ATTENTE DE VALIDATION ──validate──▶ VALIDÉ ──MCP create_ticket──▶ OT émis
+     │  ▲                          │                         (jeton d'approbation signé)
+     │  └──────── revise ◀── REFUSÉ ◀──refuse──┘
+     └──cancel──▶ ANNULÉ
 
 Règles (vérifiées côté serveur, quel que soit le client : Streamlit, FastAPI,
 serveur MCP, agent LangGraph) :
@@ -14,6 +15,11 @@ serveur MCP, agent LangGraph) :
   - séparation des tâches : un responsable ne valide pas un ticket qu'il a créé ;
   - la décision porte sur le contenu affiché (empreinte SHA-256 vérifiée) ;
   - un refus exige un motif ; chaque transition est journalisée (ticket_events).
+  - la validation émet un JETON D'APPROBATION signé (HMAC, 15 min, usage unique)
+    lié au validateur et au contenu exact (équipement, titre, description) ;
+    l'outil MCP ``create_ticket(equipment_id, title, description, approval_token)``
+    ne crée l'ordre de travail qu'avec ce jeton (idempotent : rejouer le jeton
+    renvoie le même ordre, jamais de doublon). L'agent IA n'obtient jamais de jeton.
   - MaintiDoc ne pilote aucun équipement : un ticket validé est une demande
     d'intervention destinée aux équipes, jamais une commande machine.
 
@@ -36,9 +42,10 @@ BROUILLON = "brouillon"
 EN_ATTENTE = "en_attente_validation"
 VALIDE = "valide"
 REFUSE = "refuse"
-STATUSES = (BROUILLON, EN_ATTENTE, VALIDE, REFUSE)
+ANNULE = "annule"
+STATUSES = (BROUILLON, EN_ATTENTE, VALIDE, REFUSE, ANNULE)
 STATUS_LABELS = {BROUILLON: "BROUILLON", EN_ATTENTE: "EN ATTENTE DE VALIDATION", VALIDE: "VALIDÉ",
-                 REFUSE: "REFUSÉ"}
+                 REFUSE: "REFUSÉ", ANNULE: "ANNULÉ"}
 # Anciennes valeurs (versions précédentes) affichées dans le nouveau vocabulaire
 LEGACY_STATUS = {"draft": BROUILLON, "confirmed": VALIDE, "ouvert": VALIDE, "en_cours": VALIDE}
 
@@ -78,7 +85,7 @@ def init_schema() -> None:
                              ("action_recommandee", "TEXT"), ("sources", "JSONB DEFAULT '[]'::jsonb"),
                              ("origine", "TEXT DEFAULT 'humain'"), ("soumis_par", "TEXT"), ("soumis_le", "TEXT"),
                              ("decision_par", "TEXT"), ("decision_le", "TEXT"), ("motif_decision", "TEXT"),
-                             ("mis_a_jour_le", "TEXT")):
+                             ("mis_a_jour_le", "TEXT"), ("ordre_travail", "TEXT"), ("transmis_le", "TEXT")):
                 conn.execute(f"ALTER TABLE maintenance_tickets ADD COLUMN IF NOT EXISTS {col} {typ}")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS ticket_events (
@@ -93,6 +100,16 @@ def init_schema() -> None:
                     created_at  TEXT NOT NULL
                 )""")
             conn.execute("CREATE INDEX IF NOT EXISTS ticket_events_ticket ON ticket_events (ticket_id)")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS ticket_approvals (
+                    jti            TEXT PRIMARY KEY,
+                    ticket_id      INTEGER NOT NULL REFERENCES maintenance_tickets(id),
+                    approver_email TEXT NOT NULL,
+                    content_sha256 TEXT NOT NULL,
+                    issued_at      TEXT NOT NULL,
+                    expires_at     BIGINT NOT NULL,
+                    used_at        TEXT
+                )""")
             conn.execute("""
                 INSERT INTO machines (code, nom, zone, criticite) VALUES
                   ('BRG-301', 'Palier à roulements du ventilateur de tirage', 'Chaufferie', 'haute'),
@@ -175,10 +192,11 @@ def content_hash(ticket: dict) -> str:
 
 _SELECT = ("id, machine_code, titre, description, symptomes, diagnostic, cause_possible, action_recommandee, "
            "sources, priorite, statut, origine, cree_le, created_by, soumis_par, soumis_le, decision_par, "
-           "decision_le, motif_decision, mis_a_jour_le")
+           "decision_le, motif_decision, mis_a_jour_le, ordre_travail, transmis_le")
 _KEYS = ("id", "equipment_id", "title", "description", "symptoms", "diagnosis", "probable_cause",
          "recommended_action", "sources", "priority", "status", "origin", "created_at", "created_by",
-         "submitted_by", "submitted_at", "decided_by", "decided_at", "decision_comment", "updated_at")
+         "submitted_by", "submitted_at", "decided_by", "decided_at", "decision_comment", "updated_at",
+         "work_order", "transmitted_at")
 
 
 def _row(r) -> dict:
@@ -382,8 +400,110 @@ def _decide(actor: dict, ticket_id: int, decision: str, comment: str, expected_h
 
 
 def validate_ticket(actor: dict, ticket_id: int, comment: str = "", expected_hash: str | None = None) -> dict:
-    """EN ATTENTE -> VALIDÉ : responsable humain uniquement (jamais l'IA)."""
-    return _decide(actor, ticket_id, "validate", comment, expected_hash)
+    """EN ATTENTE -> VALIDÉ : responsable humain uniquement (jamais l'IA).
+
+    Retourne le ticket et un ``approval_token`` à usage unique, à transmettre à
+    l'outil MCP ``create_ticket`` (jamais montré au LLM ni stocké en clair).
+    """
+    ticket = _decide(actor, ticket_id, "validate", comment, expected_hash)
+    return {**ticket, "approval_token": _issue_approval(actor, ticket)}
+
+
+# ---------------------------------------------------------------------------
+# Jeton d'approbation et création de l'ordre de travail (outil MCP create_ticket)
+# ---------------------------------------------------------------------------
+def _issue_approval(actor: dict, ticket: dict) -> str:
+    from src.security.tokens import content_hash as approval_hash, issue_approval_token
+
+    token, claims = issue_approval_token(actor["email"], ticket["id"], ticket["equipment_id"],
+                                         ticket["title"], ticket["description"])
+    with get_connection() as conn:
+        conn.execute("INSERT INTO ticket_approvals (jti, ticket_id, approver_email, content_sha256, issued_at, "
+                     "expires_at) VALUES (%s,%s,%s,%s,%s,%s)",
+                     (claims["jti"], ticket["id"], actor["email"],
+                      approval_hash(ticket["equipment_id"], ticket["title"], ticket["description"]),
+                      _now(), claims["exp"]))
+        conn.commit()
+    _audit("issue_approval", actor, True, f"ticket #{ticket['id']} jti={claims['jti'][:8]}…")
+    return token
+
+
+def reissue_approval(actor: dict, ticket_id: int) -> str:
+    """Nouveau jeton pour un ticket VALIDÉ non encore transmis (ex. MCP indisponible au moment de valider)."""
+    init_schema()
+    _check_actor(actor, VALIDATOR_ROLES, "reissue_approval")
+    if actor.get("channel") in ("agent", "mcp"):
+        _deny(actor, "reissue_approval", "L'approbation est réservée à une action humaine explicite.")
+    ticket = get_ticket(actor, ticket_id)
+    if ticket["status"] != VALIDE:
+        raise ValueError(f"Ticket #{ticket_id} non validé : aucune approbation possible.")
+    if ticket["decided_by"] != actor["email"]:
+        _deny(actor, "reissue_approval", "Seul le responsable qui a validé ce ticket peut renouveler l'approbation.")
+    if ticket["work_order"]:
+        raise ValueError(f"Ticket #{ticket_id} déjà transmis ({ticket['work_order']}).")
+    return _issue_approval(actor, ticket)
+
+
+def register_approved_ticket(actor: dict, equipment_id: str, title: str, description: str,
+                             approval_token: str) -> dict:
+    """Créer l'ordre de travail d'un ticket validé, SI ET SEULEMENT SI le jeton est valide.
+
+    Contrôles : signature/audience/expiration, approbateur == appelant (rôle
+    responsable), contenu exact, jti émis par le serveur et non consommé
+    (verrou FOR UPDATE), ticket au statut VALIDÉ. Rejouer un jeton consommé
+    renvoie le même ordre de travail (idempotence).
+    """
+    from src.security.tokens import TokenError, verify_approval_token
+
+    init_schema()
+    _check_actor(actor, VALIDATOR_ROLES, "create_ticket")
+    code = normalize_equipment(equipment_id)
+    try:
+        claims = verify_approval_token(approval_token, actor_email=actor["email"], equipment_id=code,
+                                       title=(title or "").strip(), description=(description or "").strip())
+    except TokenError as exc:
+        _audit("create_ticket", actor, False, str(exc))
+        raise
+    with get_connection() as conn:
+        tok = conn.execute("SELECT ticket_id, approver_email, used_at FROM ticket_approvals WHERE jti=%s FOR UPDATE",
+                           (claims["jti"],)).fetchone()
+        if not tok or tok[1] != actor["email"] or tok[0] != claims["draft_id"]:
+            conn.rollback()
+            _audit("create_ticket", actor, False, "jti inconnu")
+            raise TokenError("approval_token inconnu du serveur.")
+        ticket = _load(conn, tok[0], lock=True)
+        if tok[2] is not None or ticket["work_order"]:
+            conn.rollback()
+            if not ticket["work_order"]:
+                raise TokenError("approval_token déjà consommé.")
+            _audit("create_ticket", actor, True, f"rejeu idempotent -> {ticket['work_order']}")
+            return {"status": "already_created", "idempotent": True, "ticket": ticket}
+        if ticket["status"] != VALIDE:
+            conn.rollback()
+            raise TokenError(f"Ticket #{ticket['id']} non validé (statut : {ticket['status_label']}).")
+        now = _now()
+        work_order = f"OT-{datetime.now(timezone.utc):%Y}-{ticket['id']:05d}"
+        conn.execute("UPDATE maintenance_tickets SET ordre_travail=%s, transmis_le=%s, approval_jti=%s, "
+                     "approved_by=%s, approved_at=%s, mis_a_jour_le=%s WHERE id=%s",
+                     (work_order, now, claims["jti"], actor["email"], now, now, ticket["id"]))
+        conn.execute("UPDATE ticket_approvals SET used_at=%s WHERE jti=%s", (now, claims["jti"]))
+        _event(conn, ticket["id"], "create_work_order", actor, VALIDE, VALIDE, f"ordre de travail {work_order}")
+        ticket = _load(conn, ticket["id"])
+        conn.commit()
+    _audit("create_ticket", actor, True, f"{work_order} créé pour le ticket #{ticket['id']}")
+    return {"status": "created", "idempotent": False, "ticket": ticket}
+
+
+def cancel_ticket(actor: dict, ticket_id: int, comment: str = "") -> dict:
+    """BROUILLON -> ANNULÉ (abandon d'une proposition par son auteur ou un responsable)."""
+    init_schema()
+    _check_actor(actor, AUTHOR_ROLES, "cancel_ticket")
+
+    def _check(t):
+        if t["created_by"] != actor["email"] and actor["role"] != "responsable":
+            raise AuthorizationError("Seul l'auteur (ou un responsable) peut annuler ce brouillon.")
+
+    return _transition(actor, ticket_id, "cancel", (BROUILLON,), ANNULE, comment or "abandon", check=_check)
 
 
 def refuse_ticket(actor: dict, ticket_id: int, comment: str, expected_hash: str | None = None) -> dict:

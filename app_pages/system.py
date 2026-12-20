@@ -4,7 +4,7 @@ import streamlit as st
 from src.config import LLM_MODEL, OLLAMA_BASE_URL, VLM_MODEL
 from src.ui.common import current_user
 
-current_user()
+user = current_user()
 
 st.title("État du système", anchor=False)
 st.caption("Contrôles exécutés à la demande (pas un simple code HTTP 200).")
@@ -41,3 +41,17 @@ if st.button("Lancer les contrôles", icon=":material/play_arrow:", type="primar
             st.caption(mcp.MCP_URL)
         except Exception as exc:
             st.error(f"MCP indisponible : {exc.__class__.__name__}")
+
+st.divider()
+st.subheader("Bot Telegram", anchor=False)
+st.caption("Associe votre compte Telegram à votre identité MaintiDoc (les permissions restent vérifiées par "
+           "l'API). Le code est à usage unique et expire après 10 minutes ; aucun mot de passe ne passe par Telegram.")
+if st.button("Générer un code de liaison", icon=":material/link:"):
+    from src.api import auth as api_auth
+
+    try:
+        code, ttl = api_auth.create_link_code(user)
+        st.success(f"Dans Telegram, envoyez au bot MaintiDoc : `/start {code}` (valable {ttl // 60} min).",
+                   icon=":material/send:")
+    except Exception as exc:
+        st.error(f"Code indisponible : {exc}")

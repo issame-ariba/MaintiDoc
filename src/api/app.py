@@ -276,7 +276,24 @@ def search(body: SearchIn, user: dict = Depends(rate_limited)):
 # ---------------------------------------------------------------------------
 def _workflow_out(r: dict) -> dict:
     return {k: r.get(k) for k in ("thread_id", "status", "intent", "equipment_id", "final", "answer", "history",
-                                  "open_tickets", "draft", "events")}
+                                  "open_tickets", "draft", "interrupt", "review", "events")}
+
+
+class ResumeIn(BaseModel):
+    action: Literal["submit", "cancel", "keep"]
+
+
+@app.post("/workflow/{thread_id}/resume", tags=["assistant"])
+def resume_workflow(thread_id: str, body: ResumeIn, user: dict = Depends(current_user)):
+    """Reprendre un workflow interrompu (interrupt LangGraph) avec la décision de l'utilisateur qui l'a lancé."""
+    from src.agent import workflow
+
+    try:
+        return _workflow_out(workflow.resume(user, thread_id, body.action))
+    except PermissionError as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
 
 
 @app.post("/ask", tags=["assistant"])
@@ -406,8 +423,30 @@ def submit_ticket(ticket_id: int, body: DecisionIn | None = None, user: dict = D
 
 @app.post("/tickets/{ticket_id}/validate", tags=["tickets"])
 def validate_ticket(ticket_id: int, body: DecisionIn, user: dict = Depends(current_user)):
-    """EN ATTENTE → VALIDÉ (responsable humain, contenu affiché vérifié par empreinte)."""
-    return _call(tickets.validate_ticket, user, ticket_id, body.comment, body.content_hash)
+    """EN ATTENTE → VALIDÉ (responsable humain, contenu affiché vérifié par empreinte).
+
+    La validation émet un jeton d'approbation à usage unique, transmis par le
+    backend à l'outil MCP ``create_ticket`` qui crée l'ordre de travail. Le jeton
+    n'est jamais renvoyé au client.
+    """
+    from src.maintenance import approval
+
+    return _call(approval.validate_and_transmit, {**user, "channel": "api"}, ticket_id, body.comment,
+                 body.content_hash)
+
+
+@app.post("/tickets/{ticket_id}/transmit", tags=["tickets"])
+def transmit_ticket(ticket_id: int, user: dict = Depends(current_user)):
+    """Retransmettre via MCP un ticket VALIDÉ non transmis (même responsable, nouveau jeton)."""
+    from src.maintenance import approval
+
+    return _call(approval.retransmit, {**user, "channel": "api"}, ticket_id)
+
+
+@app.post("/tickets/{ticket_id}/cancel", tags=["tickets"])
+def cancel_ticket(ticket_id: int, body: DecisionIn | None = None, user: dict = Depends(current_user)):
+    """BROUILLON → ANNULÉ (abandon par l'auteur ou un responsable)."""
+    return _call(tickets.cancel_ticket, user, ticket_id, (body.comment if body else ""))
 
 
 @app.post("/tickets/{ticket_id}/refuse", tags=["tickets"])

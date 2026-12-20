@@ -101,3 +101,56 @@ def test_langchain_mcp_adapter_loads_read_only_tools(users, mcp_http):
 def test_unavailable_server_returns_structured_error(users):
     res = mcp.safe_call(mcp.get_equipment_history, users["tech"], "PMP-101", url="http://127.0.0.1:1/mcp")
     assert res["status"] == "error" and res["code"] == "mcp_unavailable"
+
+
+# ---------------------------------------------------------------------------
+# create_ticket(equipment_id, title, description, approval_token) — feuille de route, étape 3
+# ---------------------------------------------------------------------------
+def _validated(users, title="Fuite garniture (ordre de travail)"):
+    from src.maintenance import tickets as tk
+
+    t = tk.create_ticket(users["tech"], "PMP-101", title=title, description="Fuite constatée au niveau du joint.")
+    tk.submit_ticket(users["tech"], t["id"])
+    v = tk.validate_ticket(users["resp"], t["id"], "OK", tk.get_ticket(users["resp"], t["id"])["content_hash"])
+    return v, v.pop("approval_token")
+
+
+def test_create_ticket_requires_human_approval_token_and_is_idempotent(users, mcp_http):
+    t, token = _validated(users)
+    first = mcp.create_ticket(users["resp"], "PMP-101", t["title"], t["description"], token)
+    assert first["status"] == "created" and first["work_order"].startswith("OT-")
+    replay = mcp.create_ticket(users["resp"], "PMP-101", t["title"], t["description"], token)
+    assert replay["status"] == "already_created" and replay["idempotent"]
+    assert replay["work_order"] == first["work_order"]                       # aucun doublon
+
+
+def test_create_ticket_rejects_missing_forged_or_foreign_tokens(users, mcp_http):
+    t, token = _validated(users, "Vibration palier (contrôles jeton)")
+    args = ("PMP-101", t["title"], t["description"])
+    assert mcp.create_ticket(users["resp"], *args, "")["code"] == "forbidden"
+    forged = jwt.encode({"sub": users["resp"]["email"], "jti": "x"}, "mauvaise-cle-de-signature-32-octets!!",
+                        algorithm="HS256")
+    assert mcp.create_ticket(users["resp"], *args, forged)["code"] == "forbidden"
+    # contenu modifié après approbation
+    assert mcp.create_ticket(users["resp"], "PMP-101", t["title"] + " (modifié)", t["description"],
+                             token)["code"] == "forbidden"
+    # jeton d'un autre responsable / appel par un technicien
+    assert mcp.create_ticket(users["resp2"], *args, token)["code"] == "forbidden"
+    assert mcp.create_ticket(users["tech"], *args, token)["code"] == "forbidden"
+    # le jeton reste utilisable par son titulaire légitime
+    assert mcp.create_ticket(users["resp"], *args, token)["status"] == "created"
+
+
+def test_validate_and_transmit_end_to_end(users, mcp_http):
+    from src.maintenance import approval, tickets as tk
+
+    t = tk.create_ticket(users["tech"], "PMP-101", title="Bruit roulement moteur", description="Bruit anormal.")
+    tk.submit_ticket(users["tech"], t["id"])
+    out = approval.validate_and_transmit(users["resp"], t["id"], "OK",
+                                         tk.get_ticket(users["resp"], t["id"])["content_hash"])
+    assert out["ticket"]["status"] == tk.VALIDE and out["ticket"]["work_order"] == out["transmission"]["work_order"]
+    assert "approval_token" not in str(out)                                  # jamais renvoyé
+    actions = [e["action"] for e in tk.ticket_events(users["resp"], t["id"])]
+    assert actions == ["create", "submit", "validate", "create_work_order"]
+    with pytest.raises(ValueError):                                          # déjà transmis
+        approval.retransmit(users["resp"], t["id"])
