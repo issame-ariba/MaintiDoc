@@ -35,7 +35,9 @@ def configs() -> tuple[str, ...]:
 
 
 def _metrics(rankings) -> dict:
-    return {"nDCG@5": round(statistics.mean(ndcg_at_k(r, rel, 5) for r, rel in rankings), 4),
+    per = [ndcg_at_k(r, rel, 5) for r, rel in rankings]
+    return {"nDCG@5": round(statistics.mean(per), 4), "_per_query_ndcg5": per,
+            "_per_query_mrr10": [mrr_at_k(r, rel, 10) for r, rel in rankings],
             "MRR@10": round(statistics.mean(mrr_at_k(r, rel, 10) for r, rel in rankings), 4),
             "Recall@5": round(statistics.mean(recall_at_k(r, rel, 5) for r, rel in rankings), 4),
             "n_queries": len(rankings)}
@@ -78,12 +80,33 @@ def protocol_b(rows: list[dict]) -> dict:
     return out
 
 
+def paired_bootstrap(a: list[float], b: list[float], n: int = 5000, seed: int = 13) -> dict:
+    """Différence moyenne b - a et IC 95 % par bootstrap apparié (mêmes requêtes)."""
+    import random
+
+    rnd = random.Random(seed)
+    d = [y - x for x, y in zip(a, b)]
+    means = sorted(statistics.mean(rnd.choices(d, k=len(d))) for _ in range(n))
+    return {"delta": round(statistics.mean(d), 4), "ci95": [round(means[int(.025 * n)], 4), round(means[int(.975 * n)], 4)],
+            "significant": means[int(.025 * n)] > 0 or means[int(.975 * n)] < 0}
+
+
+def comparisons(proto: dict) -> dict:
+    out = {}
+    for a, b in (("none", "base"), ("none", "adapted"), ("base", "adapted")):
+        if a in proto and b in proto:
+            out[f"{b} vs {a}"] = {m: paired_bootstrap(proto[a][f"_per_query_{m}"], proto[b][f"_per_query_{m}"])
+                                  for m in ("ndcg5", "mrr10")}
+    return out
+
+
 def main(limit: int | None = None) -> dict:
     rows = ds.load("test")[:limit] if limit else ds.load("test")
     report = {"date": datetime.now(timezone.utc).isoformat(timespec="seconds"),
               "adapted_model": adapted_manifest(),
               "dataset_stats": json.loads(ds.STATS_FILE.read_text(encoding="utf-8")),
               "protocol_A_candidates": protocol_a(rows), "protocol_B_pipeline": protocol_b(rows)}
+    report["comparisons"] = {k: comparisons(report[k]) for k in ("protocol_A_candidates", "protocol_B_pipeline")}
     REPORT_JSON.parent.mkdir(parents=True, exist_ok=True)
     REPORT_JSON.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
     m = report["adapted_model"] or {}
@@ -104,16 +127,24 @@ def main(limit: int | None = None) -> dict:
         for cfg, v in report[key].items():
             t = f"{v['latency_ms_p50']} ms (médiane)" if "latency_ms_p50" in v else f"{v['duration_s']} s (total)"
             lines.append(f"| {cfg} | {v['nDCG@5']} | {v['MRR@10']} | {v['Recall@5']} | {v['n_queries']} | {t} |")
+        lines += ["", "Écarts appariés (bootstrap, 5 000 tirages, IC 95 %) :", "",
+                  "| Comparaison | Δ nDCG@5 [IC 95 %] | Δ MRR@10 [IC 95 %] | Significatif |", "|---|---|---|---|"]
+        for name, c in report["comparisons"][key].items():
+            n5, m10 = c["ndcg5"], c["mrr10"]
+            sig = "oui" if n5["significant"] and m10["significant"] else ("partiel" if n5["significant"] or m10["significant"] else "non")
+            lines.append(f"| {name} | {n5['delta']:+} [{n5['ci95'][0]:+}, {n5['ci95'][1]:+}] | "
+                         f"{m10['delta']:+} [{m10['ci95'][0]:+}, {m10['ci95'][1]:+}] | {sig} |")
         lines.append("")
     lines += ["## Limites", "",
-              "- Questions générées par Qwen3 à partir des passages et vérifiées automatiquement (termes communs, "
-              "provenance) : pas d'annotation humaine exhaustive.",
+              "- Latences mesurées sur CPU partagé avec d'autres tâches : ordre de grandeur seulement.",
+              f"- Questions générées par des LLM locaux ({st.get('question_models', {})}) à partir des passages et "
+              "vérifiées automatiquement (termes communs, provenance) : pas d'annotation humaine exhaustive.",
               "- Protocole B : une seule page pertinente par question ; une autre page traitant le même sujet compte "
               "comme non pertinente (mesure pessimiste).",
               "- Résultats observés sur ce corpus et ce matériel, pas une garantie de performance.", ""]
     REPORT_MD.parent.mkdir(parents=True, exist_ok=True)
     REPORT_MD.write_text("\n".join(lines), encoding="utf-8")
-    print(json.dumps({k: report[k] for k in ("protocol_A_candidates", "protocol_B_pipeline")}, indent=1))
+    print(json.dumps(report["comparisons"], indent=1))
     return report
 
 
