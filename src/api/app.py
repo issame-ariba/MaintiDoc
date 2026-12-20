@@ -214,7 +214,7 @@ def bot_unlink(user: dict = Depends(current_user), x_telegram_user_id: int | Non
 # ---------------------------------------------------------------------------
 @app.get("/health", tags=["système"])
 def health():
-    """Contrôles réels : PostgreSQL, index PGVector du corpus actif, modèles Ollama, outils MCP."""
+    """Contrôles réels : PostgreSQL, index PGVector du corpus actif, modèles Ollama, outils MCP, Qdrant/BGE-M3."""
     checks: dict = {}
     try:
         from src.database.connection import get_connection
@@ -245,6 +245,12 @@ def health():
         checks["mcp"] = {"url": mcp.MCP_URL, "tools": sorted(t["name"] for t in mcp.list_tools())}
     except Exception as exc:
         checks["mcp"] = f"indisponible: {exc.__class__.__name__}"
+    try:
+        from src.vectorstore import qdrant_bge
+
+        checks["qdrant_bge_m3"] = qdrant_bge.health()      # 3e liste RRF, optionnelle (HYBRID_QDRANT)
+    except Exception as exc:
+        checks["qdrant_bge_m3"] = f"indisponible: {exc.__class__.__name__}"
     ok = (checks["postgres"] == "ok" and isinstance(checks["pgvector"], dict)
           and checks["pgvector"].get("total_elements", 0) > 0)
     return {"status": "ok" if ok else "degraded", "checks": checks}

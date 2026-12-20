@@ -118,6 +118,17 @@ def stats() -> dict:
             "embedding_model": BGE_MODEL, "dimension": DIM}
 
 
+def health() -> dict:
+    """État réel pour /health et la page Système : points indexés, modèle BGE-M3, mode de fusion."""
+    mode = os.getenv("HYBRID_QDRANT", "auto")
+    try:
+        st = stats()
+    except Exception as exc:
+        return {"status": f"indisponible: {exc.__class__.__name__}", "url": QDRANT_URL, "mode": mode}
+    active = mode == "on" or (mode == "auto" and available())
+    return {**st, "status": "ok" if st["points"] else "vide", "mode": mode, "used_in_hybrid_search": active}
+
+
 def search(query: str, corpus_ids: list[str], k: int = 40) -> list[dict]:
     """Recherche dense BGE-M3 -> lignes au format de hybrid (id, document, metadata)."""
     from qdrant_client.models import FieldCondition, Filter, MatchAny

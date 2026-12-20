@@ -41,6 +41,18 @@ if st.button("Lancer les contrôles", icon=":material/play_arrow:", type="primar
             st.caption(mcp.MCP_URL)
         except Exception as exc:
             st.error(f"MCP indisponible : {exc.__class__.__name__}")
+    with st.container(border=True):
+        st.markdown("**Qdrant + BGE-M3** (3e liste de la recherche hybride)")
+        from src.vectorstore import qdrant_bge
+
+        q = qdrant_bge.health()
+        if q.get("status") == "ok":
+            st.success(f"{q['points']} passages · {q['embedding_model']} ({q['dimension']} dim.) · "
+                       f"{'utilisé' if q['used_in_hybrid_search'] else 'non utilisé'} (mode {q['mode']})",
+                       icon=":material/scatter_plot:")
+        else:
+            st.warning(f"Qdrant : {q.get('status')} — la recherche continue sans cette liste (mode {q.get('mode')}).")
+        st.caption(q.get("url", ""))
 
 st.divider()
 st.subheader("Bot Telegram", anchor=False)
