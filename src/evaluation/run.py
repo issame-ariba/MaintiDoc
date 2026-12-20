@@ -1,10 +1,9 @@
 """
-Script d'exécution de l'évaluation MaintiDoc (Étape 9).
+Évaluation MaintiDoc (~150 scénarios réels) — rapport reports/EVALUATION_REPORT.md
+et data/eval/evaluation_report.json.
 
 Usage :
-    python -m src.evaluation.run [--limit N]
-
-Génère un rapport JSON sous data/evaluation/evaluation_report.json.
+    python -m src.evaluation.run [--limit N] [--skip-llm]
 """
 
 from __future__ import annotations
@@ -18,21 +17,12 @@ from src.evaluation.evaluate import run_all
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Évaluation MaintiDoc (~150 scénarios)")
-    parser.add_argument("--limit", type=int, default=None,
-                        help="Nombre de scénarios à exécuter (test rapide)")
+    parser.add_argument("--limit", type=int, default=None, help="Nombre de scénarios (test rapide)")
+    parser.add_argument("--skip-llm", action="store_true", help="Sans les scénarios qui appellent Qwen3")
     args = parser.parse_args()
-
-    report = run_all(limit=args.limit)
-    print(json.dumps({
-        "total": report["total_scenarios"],
-        "passed": report["passed"],
-        "failed": report["failed"],
-        "success_rate": report["success_rate"],
-        "latency_mean_s": report["latency_mean_s"],
-        "latency_p95_s": report["latency_p95_s"],
-        "search_metrics": report["search_metrics"],
-        "by_category": report["by_category"],
-    }, ensure_ascii=False, indent=2))
+    report = run_all(limit=args.limit, skip_llm=args.skip_llm)
+    print(json.dumps({k: report[k] for k in ("total_scenarios", "passed", "failed", "success_rate",
+                                             "duration_s", "by_category")}, ensure_ascii=False, indent=2))
     return 0
 
 
