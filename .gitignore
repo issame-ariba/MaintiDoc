@@ -16,3 +16,47 @@ data/corpus_processed/*/ocr/
 
 # Fichiers déposés par les utilisateurs (photos, PDF analysés)
 data/uploads/
+
+# Jeu d'adaptation du reranker : contient des extraits des manuels constructeurs (droits d'auteur).
+# Reconstruit à l'identique (SHA-256 dans dataset_stats.json) : python -m src.reranking.manuals build
+data/reranking/manuals/dataset.jsonl
+
+# Outils locaux (assistants, éditeurs)
+.claude/
+.kilo/
+
+# Supports de cours du professeur (droits d'auteur) : consultés localement, non redistribués
+docs/Activite_RAG_Multimodal_Agentique.pdf*
+docs/Feuille de route*
+docs/Projet  IA G*
+docs/attention is all you need.pdf*
+
+# Anciens rapports de travail et sauvegardes locales
+/MAINTENANCE_*.md
+backups/
+
+# PDF constructeurs et textes/images extraits (droits d'auteur) : téléchargés via les URL et SHA-256
+# du manifeste data/pdf/metadata/documents_manifest.json (versionné), puis ré-extraits localement
+data/pdf/pumps/
+data/pdf/compressors/
+data/pdf/bearings/
+data/pdf/archive/
+data/processed/grundfos_cr_cri_crn_crt_installation_operating_instructions/
+data/processed/atlas_copco_compressed_air_manual/
+data/processed/skf_bearing_maintenance_guide/
+data/processed/figure_descriptions_verified.json
+data/processed/image_descriptions.bak.json
+
+# Corpus de démonstration fictif et données d'évaluation associées (régénérables :
+# python -m scripts.build_demo_corpus) ; anciens jeux du reranker (src/reranking/legacy)
+data/corpus/
+data/corpus_processed/
+data/eval/qrels.json
+data/eval/photos.json
+data/eval/photos/
+data/reranking/dataset.json
+data/reranking/splits.json
+data/reranking/legacy/
+
+# Ancien audit produit par un autre outil (chemins locaux)
+docs/audit/
