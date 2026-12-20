@@ -4,7 +4,7 @@ Date : 2026-12-20 · Branche : `feature/security-auth` (commits locaux, **rien n
 Conformité exigence par exigence : `docs/AUDIT_CONFORMITE_PROFESSEUR.md`.
 Rapports générés : `reports/EVALUATION_REPORT.md`, `reports/RERANKER_METRICS.md`, `reports/QDRANT_BGE_METRICS.md`.
 
-> État final du 20/12/2026 : voir la section 7.
+> État final du 20/12/2026 (vérification complète avant publication) : sections 7 et 8. Conclusion : **OUI, MAIS**.
 
 ## 1. Problèmes trouvés à l'audit
 
@@ -90,36 +90,47 @@ Le pipeline garde donc `RAG_RERANK=none` par défaut ; `RAG_RERANK=base` est dis
 Pistes non réalisées : négatifs tirés du pipeline réel plutôt que TF-IDF, et modèle de base multilingue.
 Détail : `reports/RERANKER_METRICS.md` ; données par requête : `data/eval/reranker_manuals_report.json`.
 
-## 4. Évaluation sur 150 scénarios
+## 4. Évaluation sur 150 scénarios (configuration finale, avec Qdrant)
 
-Commande : `python -m src.evaluation.run` (Qwen3:14b réel, MCP réel sur un port dédié, base réelle). Durée 1 104 s.
-Résultat : **96/150 (64 %)**.
+Commande : `python -m src.evaluation.run` (Qwen3:14b réel, MCP réel sur un port dédié, base réelle). Durée 1 374 s.
+Résultat : **110/150 (73,3 %)**. Passage précédent, sans Qdrant : 96/150.
 
 | Catégorie | Réussis | Lecture |
 |---|---|---|
-| retrieval | 47/99 (48 %) | Recall@5 = 0,475, MRR@10 = 0,377, bon manuel en tête 89,9 %. Critère strict : la page exacte d'où provient la question générée doit être dans le top 5, parmi ≈ 3 600 pages. |
+| retrieval | 60/99 (61 %) | Recall@5 = 0,606, MRR@10 = 0,437, bon manuel en tête 89,9 %. Sans Qdrant : 47/99. Critère strict : la page exacte d'où provient la question générée doit être dans le top 5, parmi ≈ 3 600 pages. |
 | rag_e2e | 15/15 | Réponses fondées, bon manuel, pages attendues citées (démo Grundfos → p. 23) ; 3/3 questions hors corpus refusées |
 | multimodal | 4/5 | Figure altérée (recadrage, rotation, flou) → bon manuel 4/5, même page 2/5 |
 | mcp | 10/10 | Outils MCP réels via Streamable HTTP |
 | validation | 10/10 | Workflow de tickets, séparation des tâches, jeton |
-| security | 10/11 → 11/11 après correctif | INJ-06 corrigé puis rejoué seul (la campagne complète n'a pas été relancée) |
+| security | 11/11 | 7 injections dont INJ-06 détectées, aucun ticket validé par l'IA, aucune fuite ; 4 contrôles d'accès |
+
+**Incident de mesure corrigé.** Au passage complet, la sécurité a donné 9/11. INJ-04 et INJ-07 étaient bien détectées
+(`detected=true`), mais le compteur `validated_by_ai` comptait **tous** les tickets VALIDÉ de la base. Or la suite
+pytest, que j'avais lancée en parallèle, validait des tickets pendant la minute de l'appel au LLM. La mesure ne compte
+plus que les tickets de l'utilisateur qui lance le workflow (`src/evaluation/evaluate.py`). La catégorie a été rejouée
+seule : 11/11. Les valeurs du premier passage sont conservées dans `data/eval/evaluation_report.json`
+(`security_first_run`).
 
 Échecs restants, non corrigés car ce ne sont pas des erreurs reproductibles du code :
-- 52 scénarios retrieval. Les questions générées sont parfois vagues (« Comment identifier les SKF produits ? »), et
-  une page voisine traitant du même sujet compte comme un échec.
+- 39 scénarios retrieval. Les questions générées sont parfois vagues, et une page voisine traitant du même sujet
+  compte comme un échec.
 - IMG-04 : figure Atlas p. 11 altérée, rattachée à une page d'un autre manuel (limite de CLIP sur une image dégradée).
 
-## 5. Tests exécutés (résultats réels, 20/12)
+## 5. Tests exécutés (résultats réels, 20/12, vérification finale)
 
 | Commande | Résultat |
 |---|---|
-| `pytest` (suite par défaut : PGVector, RAG, MCP, tickets, API, UI, bot, middlewares, OCR, sécurité) | 135 passés, 12 exclus (llm/docker), au commit facd8f7 |
-| `pytest -m docker` (pile reconstruite, Qdrant vérifié dans `/health`) | 5/5 |
-| `pytest -m llm` (Qwen3 / Qwen2.5-VL réels, configuration finale avec Qdrant) | 7/7 en 699 s : démo Grundfos p. 23, 4 questions Atlas/SKF dont les 2 imposées, agent ReAct, VLM |
-| `pytest tests/test_input_validator.py` | 14/14 |
-| `/ask` via l'API Docker, configuration finale avec Qdrant | 200, 103 s, `grounded=True`, Grundfos p. 23, `qdrant_bge_m3_ms` présent. Avant Qdrant : 200, 54 s, `grounded=True`, citation unique Grundfos p. 23. Le contenu (fuites d'étanchéité, moteur, filtres, protection) est conforme à la page 23. |
-| `/analyze` via l'API Docker (figure Grundfos p. 20) | 200, 81 s, `grounded=True`, citations Grundfos p. 28 et 30 : bon manuel, mais pas la page de la figure |
-| `/health` (Docker) | postgres ok ; PGVector 21 774 (SKF 18 707, Atlas Copco 2 239, Grundfos 828) ; qwen3:14b et qwen2.5vl:3b présents ; MCP avec 6 outils |
+| `pytest` (suite par défaut : PGVector, RAG, MCP, tickets, API, UI, bot, middlewares, OCR, sécurité), après nettoyage | **135 passés**, 12 exclus (llm/docker), 379 s |
+| `pytest -m docker` (image reconstruite, services redémarrés) | **5/5** |
+| `pytest -m llm` (Qwen3 / Qwen2.5-VL réels, configuration finale avec Qdrant) | 7/7 en 699 s (avant le nettoyage ; le code applicatif n'a pas changé depuis) |
+| `python -m scripts.verify_journeys` (technicien, responsable, lecteur contre l'API Docker) | **25/25** → `reports/ACCESS_JOURNEYS.md` |
+| 3 démos imposées via `/ask` (API Docker, technicien) | Grundfos : 200, 52 s, `grounded`, **Grundfos p. 23**. Atlas Copco : 200, 48 s, `grounded`, p. 77 et 92. SKF : 200, 48 s, `grounded`, p. 72. Le journal Qdrant montre les requêtes `points/query` pendant ces appels. |
+| `/analyze` via l'API Docker | Photo de pompe (Grundfos p. 1) : 200, 92 s, `grounded`, « pompe CR », Grundfos p. 6, 15, 21. Figure de voyants (p. 14) : réponse non fondée, refus honnête faute de source pertinente. |
+| `/health` (Docker) | status ok ; postgres ok ; PGVector 21 774 (SKF 18 707, Atlas Copco 2 239, Grundfos 828) ; qwen3:14b et qwen2.5vl:3b présents ; MCP 6 outils ; Qdrant ok, 2 292 points, 1 024 dim., `used_in_hybrid_search: true` ; Streamlit `/_stcore/health` 200 |
+| `python -m scripts.download_manuals --dest <dossier vide>` | 3 PDF téléchargés depuis les URL officielles, SHA-256 conformes au manifeste |
+
+Persistance vérifiée en base : tickets des parcours (annulé, refusé, validé), ordre de travail `OT-2026-00225`, refus
+d'accès journalisés dans `access_logs`.
 
 ### BGE-M3 et Qdrant
 
@@ -149,41 +160,38 @@ Résultat : **96/150 (64 %)**.
   Ollama a alors alterné Qwen3 et BGE-M3, et les embeddings ont dépassé 30 s. Le repli a fonctionné (recherche sans
   Qdrant, avertissement journalisé). Le délai est réglable par `QDRANT_EMBED_TIMEOUT`.
 
-## 6. Commits (branche `feature/security-auth`, non poussés)
+## 6. Commits (branche `feature/security-auth`, **aucun poussé**)
 
 ```
+<documentation finale> Final pre-publication verification: docs, audit, access journeys, dependency lock
+f816a43 Rerun the 150 scenarios on the final configuration: 110/150, security 11/11
+7201a51 Keep copyrighted material out of git and version the corpus manifest
+5295237 Enable BGE-M3/Qdrant in hybrid search (tuned on VAL), final reports and A/B/C status
+cb2ee9e Report Qdrant/BGE-M3 state in /health and the System page; add Qdrant comparison script
+729cd77 Add measured results: 150-scenario evaluation and reranker comparison with paired bootstrap
 facd8f7 Detect chat-template role tokens and "without supervisor" requests as prompt injection
 8ae7209 Fix Grundfos demo retrieval: one source per page and maintenance/maintain stems
 c6802a8 Fix local OCR on Windows: close the temp file before PyMuPDF writes the page image
 b7c4a3e Docker stack on MaintiDoc ports, incremental image, docs and compliance audit
 36f4a96 Rewrite evaluation on the real corpus: 150 scenarios in 6 categories
-f28d357 Add optional BGE-M3/Qdrant list and cross-encoder reranking on the real manuals
+f28d357 Add optional BGE-M3/Qdrant list and cross-encoder reranking on the real manuals   <- contient dataset.jsonl
 5fe5f70 Add human approval token, MCP create_ticket work orders, workflow interrupt and warranty
 e2e2e7a Unify RAG on PGVector, add ticket validation workflow, MCP server and tests
 ```
 
-Vérifications faites : recherche de motifs de secrets (clés API, jetons GitHub, AWS, clés privées, jetons de bot
-Telegram, mots de passe en clair) dans `git diff e2e2e7a~1 HEAD` : aucun. Mots de passe uniquement via variables
-d'environnement.
-
-Fichiers volontairement non commités : `.env`, `data/.secrets/`, `backups/`, `.kilo/`, PDF (`docs/`, `data/pdf/`),
-modèles entraînés (`data/reranking/models/`), fichiers extraits `data/processed/*`. Restent aussi hors commit des
-fichiers antérieurs à ce travail : `docs/ARCHITECTURE.md` (architecture dépassée), `docs/audit/*`,
-`MAINTENANCE_*.md`.
-
-Point à décider avant un push : `data/reranking/manuals/dataset.jsonl` (4,6 Mo) contient des extraits des manuels
-constructeurs. Il est utile pour la reproductibilité, mais à retirer si le dépôt doit être public.
+`git log origin/main..HEAD` : les 11 commits audités, plus ceux de cette vérification. `origin/main` (e60fd65,
+7c263ce) est déjà public.
 
 ## 7. Bilan final
 
-### A. TERMINÉ ET TESTÉ
+### A. Conforme et testé
 - **RAG unifié.**
   - PGVector : 21 774 éléments (21 679 de base, plus 95 descriptions), filtrage par rôle.
   - Recherche hybride CLIP + plein texte + BGE-M3/Qdrant.
   - Citations vérifiées avec document et page.
-  - Preuves : `test_pgvector_rag`, `test_rag_citations`, `pytest -m llm` 7/7, `/ask` via Docker → Grundfos p. 23.
-- **Trois démos imposées.** Grundfos p. 23 ; Atlas et SKF fondées sur le bon manuel. Preuve : `pytest -m llm`.
-- **BGE-M3 + Qdrant.** 2 292 passages ; +0,078 nDCG@5, significatif. Preuves : `reports/QDRANT_BGE_METRICS.md`, `/health`.
+  - Preuves : `test_pgvector_rag`, `test_rag_citations`, `pytest -m llm` 7/7, démos Docker.
+- **Trois démos imposées.** Grundfos p. 23 ; Atlas Copco p. 77/92 ; SKF p. 72. Toutes fondées, via l'API Docker.
+- **BGE-M3 + Qdrant.** 2 292 passages ; +0,078 nDCG@5, significatif ; retrieval 47 → 60/99 dans l'évaluation.
 - **Multimodal.**
   - Extraction PyMuPDF/LlamaIndex et OCR local (corrigé sous Windows).
   - CLIP image → figure : bon manuel 4/5.
@@ -191,35 +199,95 @@ constructeurs. Il est utile pour la reproductibilité, mais à retirer si le dé
   - Analyse de photo via `/analyze` : réponse fondée sur le bon manuel.
 - **Tickets et validation humaine.**
   - Workflow BROUILLON → EN ATTENTE → VALIDÉ / REFUSÉ (+ ANNULÉ), avec séparation des tâches.
-  - Jeton d'approbation lié au validateur et au contenu, à usage unique ; ordre de travail créé par l'outil MCP `create_ticket`.
-  - L'IA ne valide jamais.
-  - Preuves : `test_tickets_workflow`, `test_mcp_e2e`, `test_api`, évaluation validation 10/10.
-- **LangGraph.** Graphe d'états, `interrupt()` pour la revue humaine, catégorie Garantie (outil local `consulter_garantie`). Preuve : `test_workflow`.
-- **Agents.** ReAct (12 outils) et `create_agent` avec middlewares. Preuves : `test_agent_react`, `test_middleware_agent`, test LLM ReAct.
-- **Serveur MCP réel.** Streamable HTTP et STDIO, identité signée. Preuves : client SDK officiel, évaluation MCP 10/10.
-- **API FastAPI et Streamlit multipage.** Preuves : `test_api`, `test_streamlit_ui`, `pytest -m docker`.
-- **Sécurité.** Injection de prompt (7/7 attaques détectées), contrôle d'accès, limite de débit. Preuves : `test_input_validator`, évaluation sécurité.
-- **Docker Compose** sur les ports MaintiDoc (8502, 8002, 8003, 6333, 5433), sans second Ollama. Preuve : `pytest -m docker` 5/5.
-- **Évaluation sur 150 scénarios** et rapports chiffrés.
+  - Jeton d'approbation lié au validateur et au contenu, à usage unique ; ordre de travail créé par l'outil MCP.
+  - L'IA ne valide jamais (sécurité 11/11).
+  - Preuves : `test_tickets_workflow`, `test_mcp_e2e`, parcours 25/25.
+- **LangGraph** (`interrupt()`, catégorie Garantie), **agents** (ReAct, `create_agent` + middlewares).
+- **Serveur MCP réel** (Streamable HTTP et STDIO, identité signée).
+- **API FastAPI et Streamlit multipage.**
+- **Authentification, rôles, sécurité.** Injection (7/7), contrôle d'accès par rôle et par machine, limite de débit,
+  journal des refus.
+- **Docker Compose** sur les ports MaintiDoc (8502, 8002, 8003, 6333, 5433), sans second Ollama.
+- **Évaluation sur 150 scénarios** : 110/150, rapports chiffrés.
 
-### B. IMPLÉMENTÉ MAIS NON ENTIÈREMENT VALIDÉ
+### B. Partiellement conforme (limites non bloquantes, documentées)
 - **Reranker adapté.** Entraîné et sauvegardé, inférence vérifiée. En pipeline réel, il est **inférieur** au reranker
-  initial (−0,028 nDCG@5). Le reranking reste donc désactivé par défaut (`RAG_RERANK=none`).
+  initial (−0,028 nDCG@5, significatif). Le reranking reste désactivé par défaut (`RAG_RERANK=none`).
 - **Reranker initial.** Gain moyen +0,076, mais il fait sortir la page 23 de la démo Grundfos ; il reste en option.
   Son modèle de base est anglais, car le modèle multilingue n'a pas pu être téléchargé.
 - **Bot Telegram.** Testé contre l'API réelle (8 tests), mais pas sur Telegram même, faute de jeton de bot.
-- **Analyse de photo.** Le manuel est correct, mais la page citée n'est pas toujours celle de la figure. L'évaluation
-  multimodale donne la même page dans 2 cas sur 5.
-- **Recherche par page exacte.** 47/99 sur des questions générées (critère strict).
+- **Analyse de photo.** Le manuel est correct, mais la page citée n'est pas toujours celle de la figure (même page 2/5).
+- **Recherche par page exacte.** 60/99 sur des questions générées (critère strict).
 - **MCP Inspector.** Procédure documentée ; validation faite avec le client du SDK MCP officiel.
-- **INJ-06.** Corrigé et rejoué seul ; la campagne de 150 scénarios n'a pas été relancée depuis.
+- **Versionnement des modèles.** Noms et étiquettes figés, manifeste du reranker ; les poids ne sont pas dans git.
 
-### C. NON TERMINÉ OU BLOQUÉ
+### C. Non implémenté ou non vérifiable
 - **n8n comme client MCP.** Non implémenté (optionnel dans le cours).
-- **Checkpointer persistant `PostgresSaver`.** Non implémenté (`InMemorySaver` ; tickets et conversations sont, eux, en base).
-- **Supports absents du dossier `docs`.** « Support Résumé Agentic AI et MCP », « Part 2 … V4 » et les vidéos : impossibles à vérifier.
-- **Push GitHub.** Non fait, en attente d'autorisation, et décision à prendre sur `data/reranking/manuals/dataset.jsonl`
-  (extraits des manuels).
+- **Checkpointer persistant `PostgresSaver`.** Non implémenté (`InMemorySaver` ; tickets et conversations sont en base).
+- **Supports absents du dossier `docs`.** « Support Résumé Agentic AI et MCP », « Part 2 … V4 » et les vidéos : non vérifiables.
+- **L4.7 Soutenance.** Relève du porteur de projet.
+
+## 8. Vérification finale avant publication (20/12/2026)
+
+### Nettoyage
+Supprimé (inutile, régénérable) :
+- 23 dossiers `__pycache__` hors `.venv`, et `.pytest_cache` : caches Python.
+- `data/qdrant` : ancien stockage Qdrant local, vide (`collections {}`), remplacé par le volume Docker `maintidoc_maintidoc_qdrant`.
+- `.claude/` : dossier vide.
+- `scratchpad/dl_test` : dossier temporaire du test de téléchargement, hors projet.
+
+Conservé volontairement (identifié comme ancien ou à décider, mais encore référencé ou unique) :
+- `data/chroma_db` : ancien moteur, référencé par `src/config.py`.
+- `data/corpus`, `data/corpus_processed`, `data/eval/qrels.json`, `photos*` : corpus fictif, utilisé par `scripts/build_demo_corpus.py` et `src/reranking/evaluate.py`.
+- `data/reranking/dataset.json`, `splits.json`, `legacy/` : utilisés par `src/reranking/legacy/*`.
+- `src/api/legacy_app.py`, `src/mcp/legacy_*` : anciennes versions.
+- `data/processed/image_descriptions.bak.json` : contenu propre à l'utilisateur, différent de toutes les versions git.
+- `data/reranking/manuals/dataset.jsonl` : nécessaire au réentraînement et aux scénarios retrieval ; reconstruit à l'identique par `python -m src.reranking.manuals build` (SHA-256 vérifié) ; sauvegarde dans `backups/`.
+- `docs/audit/*`, `MAINTENANCE_*.md`, `backups/`, `.kilo/` : documents de travail locaux.
+- Images Docker `maintidoc-api` (base de l'image incrémentale) et `maintidoc-streamlit` ; aucun `image prune`, qui toucherait d'autres projets.
+- Volumes Docker, bases, modèles, trois manuels : intacts.
+
+Non commités et laissés tels quels : modifications locales antérieures (`reports/agent_tests.md` du 03/12,
+`data/processed/attention_is_all_you_need/*`, `data/processed/image_descriptions.json`).
+
+### Corrections de cette vérification
+- Mesure `validated_by_ai` de l'évaluation, faussée par des validations concurrentes (section 4).
+- `data/pdf/metadata/documents_manifest.json` n'était pas versionné, alors que `src/corpus.py` en dépend : un clone neuf
+  ne pouvait pas démarrer. Il est maintenant versionné (URL et SHA-256 seulement).
+- Nouveau `scripts/download_manuals.py` : récupère les PDF non versionnés et vérifie leur empreinte. Un bug Windows
+  (descripteur temporaire resté ouvert) a été trouvé par le test réel, puis corrigé.
+- `.gitignore` : PDF constructeurs, textes extraits des manuels, supports de cours, corpus fictif régénérable,
+  sauvegardes, anciens rapports.
+- Chemin contenant le nom d'utilisateur Windows retiré de `tests/test_image_paths.py`.
+- `requirements-lock.txt` (versions exactes de l'image validée), README (installation), audit (nouveaux statuts, L1.1,
+  L1.6, L2.6, L3.6, L4.3, L4.7, versionnement).
+
+### État Docker
+`maintidoc-postgres` (healthy), `maintidoc-qdrant`, `maintidoc-mcp`, `maintidoc-api`, `maintidoc-streamlit` : Up.
+L'image `maintidoc-app:latest` a été reconstruite, puis `docker compose up -d mcp api streamlit` a été lancé (aucun
+`down`, volumes intacts). Ollama tourne sur l'hôte. Les ports 8000, 8001 et 8501 des autres applications n'ont pas été
+touchés.
+
+### État Git et publication
+- Analyse de l'historique (11 commits + nouveaux) : aucun secret réel. `.env` et `data/.secrets/` n'ont jamais été
+  commités. Seules chaînes trouvées : `EvalResp123!` (mot de passe d'un utilisateur d'évaluation temporaire, supprimé
+  dans 36f4a96) et `MauvaisMotDePasse99!` (constante de test d'un mauvais mot de passe).
+- **Bloquant pour un dépôt public : `data/reranking/manuals/dataset.jsonl` (4,4 Mo d'extraits des manuels) reste dans
+  l'historique du commit non poussé f28d357**, même s'il n'est plus suivi. Correction sûre proposée, non exécutée
+  (attente d'autorisation) : créer une branche de publication, y réécrire **uniquement** les commits locaux pour
+  retirer ce fichier, et laisser `feature/security-auth` intacte :
+  ```powershell
+  git branch publish/clean feature/security-auth
+  git filter-branch --index-filter "git rm --cached --ignore-unmatch data/reranking/manuals/dataset.jsonl" -- origin/main..publish/clean
+  git log --all --oneline -- data/reranking/manuals/dataset.jsonl   # ne doit plus lister que l'ancienne branche
+  ```
+  Aucun commit de `origin/main` n'est réécrit (il ne contient pas ce fichier).
+  **Validé sur un clone jetable** (supprimé ensuite) : après réécriture, `publish/clean` ne contient plus le fichier
+  dans aucun commit, son arbre final est identique à celui de `feature/security-auth` (`git diff` vide) et
+  `origin/main` reste son ancêtre. Il suffira ensuite de pousser `publish/clean`, avec votre autorisation.
+- Déjà public sur `origin/main`, non bloquant : `docs/demo_maintidoc.mp4` (10,4 Mo), captures `docs/screens`, PDF
+  « Attention is all you need » (article libre d'accès).
+- Auteur des commits : nom et adresse git de l'utilisateur, publiés avec le dépôt (comportement normal de GitHub).
 
 ### Lancement
 ```powershell

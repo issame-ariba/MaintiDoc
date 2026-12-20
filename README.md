@@ -145,6 +145,23 @@ Pour créer les comptes de démonstration (idempotent, mots de passe dans `data/
 | responsable.demo@maintidoc.local | responsable (validation) |
 | lecteur.demo@maintidoc.local | lecteur (documentation seule) |
 
+### Installation de l'environnement Python (tests, scripts, lancement local)
+
+```powershell
+py -3.12 -m venv .venv
+.venv\Scripts\python -m pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
+.venv\Scripts\python -m pip install -r requirements.txt -r requirements-extra.txt
+copy .env.example .env      # puis renseigner DB_PASSWORD, MAINTIDOC_SECRET_KEY, JWT_SECRET_KEY, BOT_SERVICE_TOKEN
+```
+
+`requirements-lock.txt` fige les versions exactes de l'image Docker validée (reproduction à l'identique).
+Les PDF des manuels ne sont pas versionnés (droits d'auteur). Leurs URL officielles et leurs empreintes SHA-256 sont dans
+`data/pdf/metadata/documents_manifest.json`. Pour les récupérer et les vérifier :
+
+```powershell
+.venv\Scripts\python -m scripts.download_manuals      # télécharge les 3 PDF manquants, refuse toute empreinte différente
+```
+
 ### Lancement local (sans conteneurs applicatifs)
 
 Le fichier `.env` doit contenir `DB_HOST=127.0.0.1`, `DB_PORT=5433` et `OLLAMA_BASE_URL=http://127.0.0.1:11434`.
@@ -217,20 +234,34 @@ Le détail des résultats figure dans `FINALIZATION_REPORT.md`.
 Évaluations :
 
 ```powershell
-.venv\Scripts\python -m src.reranking.manuals build        # jeu d'adaptation (déjà construit : 1 138 exemples)
+.venv\Scripts\python -m src.reranking.manuals build        # jeu d'adaptation : 1 138 exemples (voir note ci-dessous)
 .venv\Scripts\python -m src.reranking.train                # reranker adapté (data/reranking/models/…)
 .venv\Scripts\python -m src.reranking.evaluate_manuals     # nDCG@5 / MRR@10 -> reports/RERANKER_METRICS.md
 .venv\Scripts\python -m src.evaluation.run                 # 150 scénarios -> reports/EVALUATION_REPORT.md
 .venv\Scripts\python -m src.evaluation.compare_qdrant      # avec / sans BGE-M3-Qdrant -> reports/QDRANT_BGE_METRICS.md
 ```
 
+Note sur `data/reranking/manuals/dataset.jsonl` : ce fichier contient des extraits des manuels constructeurs et n'est
+donc pas versionné. Après extraction des trois manuels, `python -m src.reranking.manuals build` le reconstruit à
+l'identique (SHA-256 indiqué dans `dataset_stats.json`), sans appel LLM, à partir de `questions_cache.jsonl` (questions
+seules). Il est nécessaire au réentraînement du reranker et aux scénarios « retrieval » de l'évaluation.
+
+Parcours utilisateurs réels contre l'API déployée (technicien, responsable, lecteur ; 25 contrôles) :
+
+```powershell
+.venv\Scripts\python -m scripts.verify_journeys          # -> reports/ACCESS_JOURNEYS.md
+```
+
 La conformité aux supports du professeur est détaillée dans `docs/AUDIT_CONFORMITE_PROFESSEUR.md`.
+L'architecture est décrite dans `docs/ARCHITECTURE.md`.
 
 ## 6. Scripts
 
 | Script | Rôle |
 |---|---|
 | `scripts/create_demo_users.py` | Crée les comptes de démonstration |
+| `scripts/verify_journeys.py` | Vérifie les parcours par rôle contre l'API déployée |
+| `scripts/download_manuals.py` | Télécharge les 3 manuels depuis leurs URL officielles et vérifie leur SHA-256 |
 | `scripts/fix_page_numbers.py` | Réaligne les pages des fragments texte, sans réindexation (déjà appliqué) |
 | `scripts/describe_missing_figures.py` | Décrit avec Qwen2.5-VL les figures non décrites (ajout seul) |
 | `src/vectorstore/qdrant_bge.py` | Construit l'index Qdrant + BGE-M3 |
