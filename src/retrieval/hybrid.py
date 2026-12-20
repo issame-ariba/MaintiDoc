@@ -186,12 +186,23 @@ def _term_df(term: str, corpus_key: str) -> tuple[int, int]:
     return int(df), int(n)
 
 
+# Variantes que le stemmer « english » de PostgreSQL ne rapproche pas : « maintenance » -> 'mainten',
+# « maintain(ing) » -> 'maintain'. Sans cela, « 14. Maintaining the pump » (Grundfos p. 23) ne répond
+# pas à une question sur la « maintenance ».
+STEM_VARIANTS = {"maintenance": "maintain", "maintain": "maintenance", "maintaining": "maintenance"}
+
+
+def _expand_term(term: str) -> str:
+    alt = STEM_VARIANTS.get(term.lower())
+    return f"({term}|{alt})" if alt else term
+
+
 def lexical_search(query_en: str, corpus_ids: list[str], k: int = 30,
                    types: list[str] | None = None) -> list[dict]:
     """Plein texte PostgreSQL pondéré par IDF (les termes rares pèsent davantage)."""
     import math
 
-    terms = [w for w in _tsquery_terms(query_en).split(" | ") if w]
+    terms = [_expand_term(w) for w in _tsquery_terms(query_en).split(" | ") if w]
     if not terms or not corpus_ids:
         return []
     from psycopg import sql
@@ -312,13 +323,26 @@ def rrf_fuse(*ranked_lists: list[dict], key: str = "id", k: int = RRF_K) -> list
 
 
 def _group_by_page(fused: list[tuple[dict, float]], k: int) -> list[dict]:
-    """Un résultat par (document, page, type) : citations non redondantes."""
+    """Un résultat par page (tableaux à part) : citations non redondantes.
+
+    La description d'une figure est fusionnée avec le texte de sa page : une page ne doit pas
+    occuper deux places du top-k (texte + description), au détriment d'autres pages pertinentes.
+    """
     out, seen = [], {}
     for row, score in fused:
         src = _to_source(row, score)
-        key = (src["doc_id"], src["page"], src["type"])
+        key = (src["doc_id"], src["page"], "tableau" if src["type"] == "tableau" else "page")
         if key in seen:
             prev = seen[key]
+            if prev["type"] == "description_image" and src["type"] == "texte":
+                # le texte de la page devient la base ; la description reste jointe
+                desc = prev["excerpt"]
+                prev.update({k: src[k] for k in ("chunk_id", "type", "excerpt", "text")})
+                if desc and desc[:40] not in prev["text"]:
+                    prev["text"] += "\n…\n[Figure] " + desc
+                continue
+            if src["type"] == "description_image" and not prev.get("figure_id"):
+                prev["figure_id"], prev["image"] = src["figure_id"], prev.get("image") or src["image"]
             if src["excerpt"] and src["excerpt"][:40] not in prev["text"] and len(prev["text"]) < 1800:
                 prev["text"] += "\n…\n" + src["excerpt"]
             continue

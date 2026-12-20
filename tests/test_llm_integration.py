@@ -30,6 +30,9 @@ def test_demo_question_uses_grundfos_manual_with_exact_pages():
 @pytest.mark.parametrize("question,manufacturer", [
     ("Comment évacuer les condensats d'une installation d'air comprimé Atlas Copco ?", "Atlas Copco"),
     ("Comment monter un roulement par chauffage selon le manuel SKF ?", "SKF"),
+    # questions de démonstration imposées par la consigne
+    ("Quelles opérations de maintenance sont recommandées pour un système d'air comprimé ?", "Atlas Copco"),
+    ("Quelles sont les bonnes pratiques de maintenance et de lubrification des roulements ?", "SKF"),
 ])
 def test_atlas_and_skf_answers_are_sourced(question, manufacturer):
     from src.rag.chain import answer_question
