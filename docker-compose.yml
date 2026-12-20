@@ -1,0 +1,167 @@
+# MaintiDoc — déploiement Docker Compose
+#
+#   Streamlit : http://localhost:8502
+#   FastAPI   : http://localhost:8002   (Swagger : http://localhost:8002/docs)
+#   MCP       : http://localhost:8003/mcp  (Streamable HTTP, SDK MCP officiel)
+#   PostgreSQL + pgvector : localhost:5433 (5432 reste libre pour un PostgreSQL natif)
+#
+# Ollama n'est PAS lancé ici : il tourne sur l'hôte Windows et est joint par
+# http://host.docker.internal:11434 (service « ollama » disponible seulement
+# avec --profile full, à ne pas utiliser si Ollama tourne déjà sur l'hôte).
+#
+# Ne jamais lancer « docker compose down -v » : les volumes contiennent l'index
+# PGVector (21 679 fragments) et les fichiers extraits des PDF.
+
+x-app-env: &app-env
+  DB_HOST: postgres
+  DB_PORT: 5432
+  DB_NAME: ${DB_NAME:-MaintiDoc}
+  DB_USER: ${DB_USER:-postgres}
+  DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD doit être défini dans .env}
+  MAINTIDOC_SECRET_KEY: ${MAINTIDOC_SECRET_KEY:-}
+  OLLAMA_BASE_URL: ${DOCKER_OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+  LLM_MODEL: ${LLM_MODEL:-qwen3:14b}
+  VLM_MODEL: ${VLM_MODEL:-qwen2.5vl:3b}
+  VECTOR_BACKEND: pgvector
+  COLLECTION_NAME: ${COLLECTION_NAME:-maintidoc_clip_vit_b32}
+  QDRANT_URL: http://qdrant:6333
+  HYBRID_QDRANT: ${HYBRID_QDRANT:-auto}
+  RAG_RERANK: ${RAG_RERANK:-none}
+  BOT_SERVICE_TOKEN: ${BOT_SERVICE_TOKEN:-}
+  MCP_URL: http://mcp:23000/mcp
+  MCP_TRANSPORT: http
+  API_URL: http://api:8000
+  HF_HOME: /app/data/.cache/huggingface
+  PYTHONUNBUFFERED: "1"
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    container_name: maintidoc-pgvector
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-MaintiDoc}
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD doit être défini dans .env}
+    ports:
+      - "${POSTGRES_HOST_PORT:-5433}:5432"
+    volumes:
+      - maintidoc_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-MaintiDoc}
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mcp:
+    build: .
+    image: maintidoc-app:latest
+    container_name: maintidoc-mcp
+    restart: unless-stopped
+    command: python -m src.mcp.server
+    environment:
+      <<: *app-env
+      MCP_HOST: 0.0.0.0
+      MCP_PORT: 23000
+    ports:
+      - "${MCP_HOST_PORT:-8003}:23000"
+    volumes:
+      - maintidoc_data:/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    image: maintidoc-app:latest
+    container_name: maintidoc-api
+    restart: unless-stopped
+    command: uvicorn src.api.app:app --host 0.0.0.0 --port 8000
+    environment:
+      <<: *app-env
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-}
+    ports:
+      - "${API_PORT:-8002}:8000"
+    volumes:
+      - maintidoc_data:/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mcp:
+        condition: service_started
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  streamlit:
+    image: maintidoc-app:latest
+    container_name: maintidoc-streamlit
+    restart: unless-stopped
+    command: streamlit run app.py --server.port 8501 --server.address 0.0.0.0 --server.headless true
+    environment:
+      <<: *app-env
+    ports:
+      - "${STREAMLIT_PORT:-8502}:8501"
+    volumes:
+      - maintidoc_data:/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mcp:
+        condition: service_started
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  # --- Services hérités, non utilisés par le code actuel (profil « legacy ») ---
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: maintidoc-qdrant
+    restart: unless-stopped
+    ports:
+      - "${QDRANT_PORT:-6333}:6333"
+    volumes:
+      - maintidoc_qdrant:/qdrant/storage
+
+  minio:
+    image: minio/minio:latest
+    container_name: maintidoc-minio
+    restart: unless-stopped
+    profiles: ["legacy"]
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+    ports:
+      - "${MINIO_API_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - maintidoc_minio:/data
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: maintidoc-ollama
+    restart: unless-stopped
+    profiles: ["full"]
+    ports:
+      - "${OLLAMA_PORT:-11434}:11434"
+    volumes:
+      - maintidoc_ollama:/root/.ollama
+
+  mlflow:
+    image: maintidoc-app:latest
+    container_name: maintidoc-mlflow
+    restart: unless-stopped
+    profiles: ["ops"]
+    command: mlflow server --host 0.0.0.0 --port 5000 --backend-store-uri sqlite:////mlflow/mlflow.db
+    ports:
+      - "${MLFLOW_PORT:-5000}:5000"
+    volumes:
+      - maintidoc_mlflow:/mlflow
+
+volumes:
+  maintidoc_pgdata:
+  maintidoc_qdrant:
+  maintidoc_minio:
+  maintidoc_data:
+  maintidoc_ollama:
+  maintidoc_mlflow:

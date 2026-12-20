@@ -1,0 +1,12 @@
+# Construction incrémentale (réseau lent) : réutilise l'image existante qui contient déjà torch
+# et requirements.txt, n'ajoute que les dépendances manquantes puis le code courant.
+FROM maintidoc-api:latest
+WORKDIR /app
+ENV PIP_DEFAULT_TIMEOUT=300 PIP_RETRIES=10
+COPY requirements.txt requirements-extra.txt ./
+RUN pip install -r requirements-extra.txt
+RUN rm -rf /app/src /app/app_pages /app/tests /app/scripts
+COPY . .
+ENV PYTHONUNBUFFERED=1
+EXPOSE 8000 8501 23000
+CMD ["uvicorn", "src.api.app:app", "--host", "0.0.0.0", "--port", "8000"]

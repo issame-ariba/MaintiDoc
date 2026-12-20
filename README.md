@@ -1,278 +1,251 @@
 # MaintiDoc
 
-## Rapport du projet — RAG multimodal agentique
+Assistant intelligent de maintenance industrielle : RAG multimodal agentique sur trois manuels
+constructeurs, historique des interventions via MCP et tickets soumis à validation humaine.
 
-MaintiDoc est une application de question-réponse documentaire qui analyse un PDF
-contenant du **texte**, des **tableaux** et des **images**. Le document est indexé
-dans une base vectorielle, puis interrogé par un agent ReAct capable de choisir
-entre une recherche textuelle, une recherche visuelle ou l'analyse d'une image.
+MaintiDoc ne pilote aucun équipement. L'IA propose ; un responsable humain décide.
 
-La démonstration utilise *Attention Is All You Need* et fonctionne avec des
-modèles open source exécutés localement.
+## 1. Architecture
 
-## 1. Objectifs
-
-- Extraire le contenu texte, les figures et les tableaux d'un PDF.
-- Rechercher simultanément dans le texte et les images.
-- Générer des réponses soutenues par les pages du document.
-- Afficher la trace des décisions de l'agent : raisonnement, outils et observations.
-- Permettre à l'utilisateur de joindre une image à sa question.
-
-## 2. Architecture
-
-```text
-PDF
-  |
-  +--> Texte par page ----------------+
-  +--> Images -------------------------+--> CLIP
-  +--> Tableaux -----------------------+
-                                          |
-                                          v
-                                      ChromaDB
-                                          |
-Question utilisateur --> LangGraph Agent --> Outils
-                              |                |
-                          Qwen3 14B      Retriever texte
-                          via Ollama     Retriever image
-                                         Analyseur VLM
-                              |
-                              v
-                     Réponse avec citations
+```
+   ┌──── Streamlit :8502 ────┐   ┌──── FastAPI :8002 (/docs) ────┐   ┌──── Bot Telegram ────┐
+   │ Assistant · Recherche · │   │ /ask /analyze /search /tickets │◀──│ client HTTP de l'API │
+   │ Tickets · Historique …  │   │ /workflow/{id}/resume /health  │   │ (aiogram)            │
+   └────────────┬────────────┘   └───────────────┬───────────────┘   └──────────────────────┘
+                │          mêmes modules Python (src/)                │
+   ┌────────────▼──────────────────────────────────────────────────────▼───────────────────────────┐
+   │ LangGraph : workflow understand → [Garantie : outil local | Documentation et photo : RAG] →   │
+   │ history (MCP) → open_tickets (MCP) → draft → respond → human_review (interrupt)               │
+   │ Agents : ReAct LangGraph · LangChain create_agent + middlewares (12 outils)                   │
+   └──────┬──────────────────────────────┬──────────────────────────────┬──────────────────────────┘
+          │ RAG hybride + reranking      │ LLM / VLM / embeddings       │ maintenance
+   ┌──────▼─────────────────────┐ ┌──────▼──────────────────────┐ ┌─────▼──────────────────────────┐
+   │ PostgreSQL 17 + pgvector   │ │ Ollama (hôte Windows)        │ │ Serveur MCP :8003/mcp          │
+   │ 21 679 éléments CLIP 512 d │ │ qwen3:14b · qwen2.5vl:3b ·   │ │ FastMCP, Streamable HTTP       │
+   │ + plein texte PostgreSQL   │ │ bge-m3                       │ │ identité signée (JWT HMAC),    │
+   │ Qdrant : passages BGE-M3   │ │ host.docker.internal:11434   │ │ create_ticket + jeton d'appro. │
+   └────────────────────────────┘ └──────────────────────────────┘ └────────────────────────────────┘
 ```
 
-Le fonctionnement ReAct suit le cycle :
-
-```text
-Question -> raisonnement -> appel d'outil -> observation -> raisonnement -> réponse
-```
-
-| Composant | Technologie |
-|---|---|
-| Interface | Streamlit |
-| Extraction PDF | PyMuPDF, pdfplumber |
-| Embeddings texte/image | OpenCLIP CLIP ViT-B-32 |
-| Description des figures | Qwen2.5-VL 3B via Ollama |
-| Agent | LangGraph, LangChain |
-| LLM | Qwen3 14B via Ollama |
-| Base vectorielle | ChromaDB par défaut |
-| Alternative vectorielle | PostgreSQL + PGVector |
-
-## 3. Pipeline d'indexation
-
-1. Extraction du texte page par page.
-2. Détection des tableaux et conversion en Markdown.
-3. Extraction des images et association aux légendes du document.
-4. Découpage du texte en fragments d'au plus 60 tokens avec chevauchement.
-5. Encodage des textes, tableaux et descriptions avec CLIP.
-6. Encodage des figures avec CLIP image.
-7. Description optionnelle des figures par Qwen2.5-VL.
-8. Stockage dans ChromaDB avec le nom du PDF, le numéro de page et les chemins
-   relatifs des sources.
-
-Pour le document d'exemple, l'index contient **248 éléments** :
-
-- 192 fragments de texte ;
-- 38 fragments de tableaux ;
-- 3 images ;
-- descriptions et métadonnées associées.
-
-## 4. Agent et outils
-
-L'agent dispose de trois outils :
-
-- `retriever_tool` : recherche des passages, explications ou tableaux.
-- `image_retriever_tool` : recherche des éléments visuellement proches d'une image.
-- `analyser_image_tool` : analyse une image jointe avec le VLM.
-
-Les résultats sont retournés sous forme de sources structurées contenant le type,
-le document, la page, la similarité cosinus et le contenu utile. L'agent cite les
-pages des informations utilisées.
-
-Les limites sont également renforcées :
-
-- quatre appels d'outils au maximum par question ;
-- les contenus trouvés sont considérés comme des données et non comme des instructions ;
-- les chemins d'images sont limités au dossier `data/`.
-
-## 5. Interface
-
-### Onglet Agent RAG
-
-Cet onglet permet de poser une question, de joindre une image facultative et de
-suivre la trace ReAct de l'agent.
-
-![Interface Agent RAG](docs/screens/interface_agent.png)
-
-### Onglet Recherche multimodale
-
-Cet onglet effectue une recherche directe par texte ou image, sans passage par le
-LLM. Les résultats peuvent être filtrés entre texte, tableau et image.
-
-![Recherche multimodale](docs/screens/interface_recherche.png)
-
-### Onglet Contenu extrait
-
-Cet onglet présente les pages, les images et les tableaux extraits du document.
-
-![Contenu extrait](docs/screens/interface_contenu.png)
-
-## 6. Résultats des tests
-
-Le rapport détaillé des scénarios est disponible dans
-[reports/agent_tests.md](reports/agent_tests.md).
-
-| Scénario | Décision | Résultat |
+| Brique | Rôle | Fichiers |
 |---|---|---|
-| Rôle de l'attention multi-têtes | `retriever_tool` | Réponse correcte, page 2 retrouvée |
-| Scores BLEU du Transformer | `retriever_tool` tableau | Scores 28.4 et 41.0 retrouvés, page 8 |
-| Figure Scaled Dot-Product Attention | `retriever_tool` image | Figure retrouvée, page 4 |
-| Image jointe : architecture Transformer | VLM puis recherche image | Figure 1 identifiée, page 3 |
-| Comparaison attention/encodage positionnel | Deux recherches séparées | Pages 4 et 6 retrouvées |
-| Information absente | Recherche effectuée | Absence de l'information signalée |
-| Salutation hors sujet | Aucun outil | Réponse directe |
+| PGVector | Base multimodale principale (texte, tableaux, images, descriptions) commune à tous les clients | `src/vectorstore/stores.py`, `src/retrieval/hybrid.py` |
+| Qdrant + BGE-M3 | Passages de page encodés par BGE-M3 (Ollama), 3e liste de la fusion RRF | `src/vectorstore/qdrant_bge.py` |
+| Reranker | Cross-encoder ms-marco-MiniLM-L-12-v2 (requête traduite en anglais), adapté aux manuels (1 138 exemples) | `src/reranking/` |
+| CLIP ViT-B-32 | Embeddings texte/image (512 d), recherche visuelle | `src/embeddings/clip_embedder.py` |
+| Qwen3:14b | Réponses sourcées, réécriture de requête, agent ReAct, proposition de ticket | `src/rag/chain.py`, `src/agent/` |
+| Qwen2.5-VL:3b | Description des figures et des photos d'équipement | `src/multimodal/image_describer.py`, `src/rag/photo.py` |
+| LangGraph / LangChain | Workflow partagé (avec `interrupt`), agent ReAct, agent `create_agent` à middlewares | `src/agent/` |
+| MCP | Historique, recherche d'interventions, tickets ouverts, brouillons, `create_ticket` (jeton), enregistrement | `src/mcp/server.py`, `src/mcp/client.py` |
+| Tickets | BROUILLON → EN ATTENTE DE VALIDATION → VALIDÉ / REFUSÉ (+ ANNULÉ) → ordre de travail | `src/maintenance/tickets.py`, `src/maintenance/approval.py` |
+| Garantie (SAV) | Outil LOCAL `consulter_garantie` (catégorie « Garantie », données fictives) | `src/maintenance/warranty.py` |
+| Bot Telegram | Client de l'API ; liaison de compte par code à usage unique | `src/bot/telegram_bot.py` |
 
-Les sept décisions automatisées ont été correctes. Pour les questions ayant une
-réponse attendue dans le document, la bonne page a été retrouvée dans les résultats.
+### Recherche hybride
 
-Exemples de réponses :
+1. Traduction de la question en mots-clés anglais : glossaire de maintenance, puis Qwen3. Le corpus est en anglais.
+2. Routage vers le bon manuel : Grundfos (pompes), Atlas Copco (air comprimé) ou SKF (roulements).
+   Le routage se fait selon les termes de la question ou l'équipement (`PMP-`, `CMP-`, `BRG-`).
+3. Recherche dense CLIP (HNSW cosinus), recherche plein texte PostgreSQL pondérée par IDF et, si l'index existe,
+   recherche dense BGE-M3 dans Qdrant (`HYBRID_QDRANT=auto|on|off`).
+4. Fusion RRF, puis un résultat par page. Le contexte est lu dans le fichier texte de la page.
+   Reranking optionnel des 20 meilleures pages par cross-encoder (`RAG_RERANK=none|base|adapted`).
+5. Qwen3 répond en JSON structuré avec des marqueurs `[S1]`. Le code ne garde que les citations qui
+   correspondent à des sources réellement récupérées : document, version, **page PDF exacte** et extrait.
 
-- Transformer big, anglais-allemand : **28.4** ;
-- Transformer big, anglais-français : **41.0** ;
-- Figure 1 identifiée comme l'architecture du Transformer ;
-- GPT-4/MMLU signalés comme absents de l'article.
+### Workflow de ticket (validation humaine)
 
-## 7. Installation
-
-### Prérequis
-
-- Windows ;
-- Python 3.12 ;
-- Ollama ;
-- éventuellement un GPU NVIDIA pour accélérer les modèles.
-
-### Installation Python
-
-Depuis PowerShell :
-
-```powershell
-cd C:\Users\pc\OneDrive\Desktop\MaintiDoc
-
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-
-pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
-pip install -r requirements.txt
+```
+BROUILLON ──soumettre──▶ EN ATTENTE DE VALIDATION ──valider──▶ VALIDÉ ──MCP create_ticket──▶ ordre de travail OT-…
+ │  ▲                                 └──refuser (motif)──▶ REFUSÉ ──reprendre──┘   (jeton d'approbation signé)
+ └──annuler──▶ ANNULÉ
 ```
 
-### Installation des modèles Ollama
+- Une proposition de l'agent met le workflow LangGraph en pause (`interrupt`). L'auteur choisit alors de
+  soumettre, d'annuler ou de garder en brouillon, depuis Streamlit, l'API ou Telegram.
+
+- Préparer, modifier ou soumettre : technicien (dans son périmètre machines) ou responsable.
+- Valider ou refuser : **responsable uniquement**, par une action humaine. Aucun outil LLM ni MCP ne valide.
+  Les canaux `agent` et `mcp` sont refusés.
+- Séparation des tâches : un responsable ne décide pas d'un ticket qu'il a créé.
+- La décision porte sur le contenu affiché (empreinte SHA-256). Chaque transition est journalisée (`ticket_events`).
+- La validation émet un **jeton d'approbation** signé. Il est lié au validateur et au contenu exact, expire
+  après 15 min et ne sert qu'une fois. Le backend le transmet à l'outil MCP `create_ticket`, qui crée l'ordre
+  de travail. Rejouer le même jeton ne crée pas de doublon. Le jeton n'est jamais renvoyé au client ni montré
+  au LLM.
+- Un ticket contient : équipement, description, symptômes, diagnostic proposé, cause possible,
+  action recommandée, sources documentaires, date et statut.
+
+## 2. Corpus actif (3 documents)
+
+| Fabricant | Document | Pages | Fragments |
+|---|---|---:|---:|
+| Grundfos | CR, CRI, CRN, CRT Installation and Operating Instructions (02.2023) | 36 | 733 |
+| Atlas Copco | Compressed Air Manual, 9th edition | 148 | 2 239 |
+| SKF | SKF Bearing Maintenance Handbook (2011) | 454 | 18 707 |
+
+Le manifeste est `data/pdf/metadata/documents_manifest.json` (SHA-256 vérifiés). Le PDF
+« Attention is all you need » est archivé dans `data/pdf/archive/` et exclu de la recherche.
+Les numéros de page cités sont les numéros **physiques du PDF**, ceux qu'affiche une visionneuse.
+
+## 3. Lancement (Docker)
+
+Prérequis : Docker Desktop et Ollama sur Windows, avec les deux modèles installés.
 
 ```powershell
 ollama pull qwen3:14b
 ollama pull qwen2.5vl:3b
 ```
 
-Vérifier que Ollama répond :
-
-```powershell
-Invoke-RestMethod http://127.0.0.1:11434/api/tags
-```
-
-## 8. Lancement
-
-### Application Streamlit
+Ne lancez pas de second Ollama dans Docker. N'utilisez jamais `docker compose down -v`, qui
+supprimerait les volumes.
 
 ```powershell
 cd C:\Users\pc\OneDrive\Desktop\MaintiDoc
-.\.venv\Scripts\Activate.ps1
-streamlit run app.py
+docker compose up -d --build postgres qdrant mcp api streamlit
+docker compose ps
 ```
 
-Puis ouvrir `http://localhost:8501`.
-
-Dans l'application :
-
-1. cliquer sur **PDF d'exemple** ;
-2. cliquer sur **Indexer** ;
-3. poser une question dans l'onglet **Agent RAG** ;
-4. joindre une image si nécessaire ;
-5. consulter les résultats dans les autres onglets.
-
-### Indexation en ligne de commande
+Si le réseau est trop lent pour retélécharger torch, vous pouvez construire une image incrémentale à partir d'une
+image MaintiDoc existante. Elle ajoute seulement les dépendances manquantes et le code courant :
 
 ```powershell
-python -m src.indexing.indexer data/pdf/attention_is_all_you_need.pdf
-python -m src.indexing.indexer data/pdf/attention_is_all_you_need.pdf --force
+docker build -f docker/Dockerfile.incremental -t maintidoc-app:latest .
+docker compose up -d postgres qdrant mcp api streamlit
 ```
 
-### Tests de l'agent
+Les modèles Hugging Face (CLIP) sont mis en cache dans le volume (`HF_HOME=/app/data/.cache/huggingface`).
+Ils sont téléchargés au premier appel. Vous pouvez aussi les copier depuis le cache de l'hôte, avec
+`docker cp`, vers `/app/data/.cache/huggingface/hub/`.
+
+| Service | Adresse |
+|---|---|
+| Streamlit | http://localhost:8502 |
+| FastAPI | http://localhost:8002 — Swagger : http://localhost:8002/docs |
+| MCP (Streamable HTTP) | http://localhost:8003/mcp |
+| PostgreSQL + pgvector | localhost:5433 (le port 5432 reste au PostgreSQL natif Windows) |
+| Qdrant | http://localhost:6333 |
+
+Index Qdrant + BGE-M3, à construire une fois (environ 2 500 passages, quelques minutes sur GPU) :
 
 ```powershell
-python -m src.evaluation.test_agent
+ollama pull bge-m3
+.venv\Scripts\python -m src.vectorstore.qdrant_bge index
 ```
 
-Le rapport est écrit dans `reports/agent_tests.md`.
+Pour créer les comptes de démonstration (idempotent, mots de passe dans `data/.secrets/demo_accounts.txt`) :
 
-## 9. Configuration optionnelle
-
-Créer un fichier `.env` à la racine :
-
-```dotenv
-VECTOR_BACKEND=chroma
-LLM_MODEL=qwen3:14b
-VLM_MODEL=qwen2.5vl:3b
-CLIP_DEVICE=cpu
-MAX_TOOL_CALLS=4
+```powershell
+.venv\Scripts\python -m scripts.create_demo_users
 ```
 
-Pour PGVector :
+| Compte | Rôle |
+|---|---|
+| technicien.demo@maintidoc.local | technicien (PMP-101, CMP-204, BRG-301) |
+| responsable.demo@maintidoc.local | responsable (validation) |
+| lecteur.demo@maintidoc.local | lecteur (documentation seule) |
 
-```dotenv
-VECTOR_BACKEND=pgvector
-DB_HOST=localhost
-DB_PORT=5432
-DB_NAME=maintidoc
-DB_USER=postgres
-DB_PASSWORD=<mot-de-passe>
+### Lancement local (sans conteneurs applicatifs)
+
+Le fichier `.env` doit contenir `DB_HOST=127.0.0.1`, `DB_PORT=5433` et `OLLAMA_BASE_URL=http://127.0.0.1:11434`.
+Consultez `.env.example`.
+
+```powershell
+.venv\Scripts\python -m src.mcp.server                  # MCP sur :23000 (MCP_URL=http://127.0.0.1:23000/mcp)
+.venv\Scripts\uvicorn src.api.app:app --port 8010
+.venv\Scripts\streamlit run app.py --server.port 8510
 ```
 
-## 10. Structure du projet
+## 4. Démonstration (scénario conseillé)
 
-```text
-app.py                         Interface Streamlit
-src/
-  ingestion/                   Extraction du PDF
-  embeddings/                  Embeddings CLIP
-  indexing/                    Construction de l'index
-  vectorstore/                 ChromaDB / PGVector
-  retrieval/                   Recherche multimodale
-  agent/                       Outils LangGraph
-  multimodal/                  Analyseur VLM
-  evaluation/                  Tests automatisés
-data/
-  pdf/                         PDF source
-  processed/                   Données extraites
-  chroma_db/                   Base vectorielle
-  queries/                     Images jointes
-reports/
-  agent_tests.md               Résultats détaillés
-docs/
-  raport.md                    Analyse technique
-  demo_maintidoc.mp4           Vidéo de démonstration complète
-  screens/                     Captures de l'interface
+1. Ouvrez http://localhost:8502 et connectez-vous avec le compte **technicien**.
+2. Dans **Assistant IA**, mode « Réponse sourcée », posez la question :
+   *« Quelles sont les principales opérations de maintenance préventive d'une pompe centrifuge Grundfos ? »*
+   La réponse cite `[S1 · Grundfos p. 23]`. Le panneau « Sources citées » montre l'extrait exact de la page 23.
+3. Posez ensuite deux questions sur les autres manuels :
+   - *« Quelles opérations de maintenance sont recommandées pour un système d'air comprimé ? »* (Atlas Copco)
+   - *« Quelles sont les bonnes pratiques de maintenance et de lubrification des roulements ? »* (SKF)
+4. Demandez *« Historique de l'équipement PMP-101 »*. Les données viennent du serveur MCP.
+5. Écrivez *« Ouvrir un ticket pour PMP-101 : fuite au niveau de la garniture mécanique »*. L'IA crée une
+   proposition au statut BROUILLON.
+   Le workflow se met en pause et propose trois boutons : cliquez sur « Soumettre pour validation ».
+6. Demandez *« La pompe PMP-101 est-elle encore sous garantie ? »*. C'est la catégorie « Garantie » : l'outil
+   local répond, sans RAG ni MCP.
+7. Déconnectez-vous et reconnectez-vous en **responsable**. Dans **Tickets**, validez. L'ordre de travail
+   `OT-…` est alors créé par l'outil MCP `create_ticket`. Vous pouvez aussi refuser, avec un motif obligatoire.
+   Le journal des transitions montre qui a fait quoi.
+8. Montrez aussi :
+   - **Recherche documentaire** : recherche par texte, ou par image vers les figures.
+   - **État du système** : les contrôles réels.
+   - Les modes « Agent autonome ReAct » et « Agent LangChain (middlewares) » : on y voit les appels d'outils.
+   - **Documents** : dépôt d'un PDF et extraction (LlamaIndex + PyMuPDF), hors corpus actif.
+
+### Bot Telegram (optionnel)
+
+Définissez dans `.env` les variables `TELEGRAM_BOT_TOKEN` et `BOT_SERVICE_TOKEN` (24 caractères ou plus,
+partagé avec l'API). Lancez ensuite `.venv\Scripts\python -m src.bot.telegram_bot`. Dans la page
+**État du système**, générez un code, puis envoyez `/start <code>` au bot. Commandes disponibles :
+`/ask`, photo avec légende `/analyze`, `/history PMP-101`, `/tickets`, `/create_ticket`, `/submit`,
+`/approve <id>` (affiche le contenu et son empreinte), `/approve <id> <empreinte>`, `/refuse`, `/cancel`.
+
+### MCP Inspector
+
+Avec le serveur MCP démarré, lancez `npx @modelcontextprotocol/inspector`. Choisissez le transport
+« Streamable HTTP », l'URL `http://localhost:8003/mcp` et l'en-tête `X-MaintiDoc-Actor`. Sa valeur est
+une assertion signée, produite par :
+`.venv\Scripts\python -c "from src.security.tokens import issue_actor_assertion as a; print(a('technicien.demo@maintidoc.local','technicien'))"`.
+Elle est valable 120 s.
+
+Le premier appel charge Qwen3 (environ 25 s). Ensuite, une réponse prend environ 20 à 60 s sur une RTX 4060 8 Go.
+
+API (Swagger) : `POST /auth/login`, puis « Authorize » avec le jeton. Vous pouvez ensuite appeler
+`POST /ask`, `POST /search`, `GET /history/PMP-101`, `POST /tickets`, `/tickets/{id}/submit`,
+`/tickets/{id}/validate` (la réponse contient l'ordre de travail) et `/workflow/{thread_id}/resume`.
+
+## 5. Tests
+
+```powershell
+.venv\Scripts\python -m pytest                              # rapides : PGVector, RAG, MCP, tickets, API, UI
+.venv\Scripts\python -m pytest -m llm                       # Qwen3 / Qwen2.5-VL réels (quelques minutes)
+.venv\Scripts\python -m pytest -m docker                    # pile Docker déployée
 ```
 
-## 11. Limites
+Les tests utilisent la vraie base PostgreSQL. Ils créent des comptes `*@pytest.maintidoc.local`, supprimés
+à la fin. Ils lancent aussi un vrai serveur MCP, interrogé avec le client du SDK MCP officiel.
+Le détail des résultats figure dans `FINALIZATION_REPORT.md`.
 
-- CLIP est principalement entraîné sur des couples image-légende et la fenêtre
-  textuelle est limitée à 77 tokens.
-- L'écart de représentation entre texte et image peut être visible dans les scores.
-- Le VLM 3B peut faire des erreurs sur certains schémas.
-- Les PDF scannés nécessitent une étape OCR qui n'est pas encore intégrée.
-- Les grandes réponses locales peuvent être limitées par la mémoire GPU/CPU.
-- Les mesures de temps dépendent du matériel et ne sont pas des garanties.
+Évaluations :
 
-## 12. Documents associés
+```powershell
+.venv\Scripts\python -m src.reranking.manuals build        # jeu d'adaptation (déjà construit : 1 138 exemples)
+.venv\Scripts\python -m src.reranking.train                # reranker adapté (data/reranking/models/…)
+.venv\Scripts\python -m src.reranking.evaluate_manuals     # nDCG@5 / MRR@10 -> reports/RERANKER_METRICS.md
+.venv\Scripts\python -m src.evaluation.run                 # 150 scénarios -> reports/EVALUATION_REPORT.md
+```
 
-- [Rapport technique](docs/raport.md)
-- [Vidéo de démonstration](docs/demo_maintidoc.mp4)
-- [Rapport complet des tests](reports/agent_tests.md)
+La conformité aux supports du professeur est détaillée dans `docs/AUDIT_CONFORMITE_PROFESSEUR.md`.
+
+## 6. Scripts
+
+| Script | Rôle |
+|---|---|
+| `scripts/create_demo_users.py` | Crée les comptes de démonstration |
+| `scripts/fix_page_numbers.py` | Réaligne les pages des fragments texte, sans réindexation (déjà appliqué) |
+| `scripts/describe_missing_figures.py` | Décrit avec Qwen2.5-VL les figures non décrites (ajout seul) |
+| `src/vectorstore/qdrant_bge.py` | Construit l'index Qdrant + BGE-M3 |
+| `src/indexing/indexer.py` | Indexe le corpus (à ne relancer que si le corpus change) |
+
+## 7. Limites connues
+
+- Les manuels sont en anglais. Les réponses sont en français, mais les extraits cités restent en anglais.
+- Les fragments indexés sont courts (fenêtre CLIP de 77 tokens). Le contexte est donc élargi depuis le texte de la page.
+- Toutes les figures n'ont pas de description Qwen2.5-VL indexée (Grundfos 16/17 ; Atlas Copco et SKF partielles).
+  La recherche visuelle CLIP fonctionne sur toutes les images.
+- L'encodeur CLIP est anglais : les questions sont traduites en mots-clés anglais avant la recherche.
+- L'OCR (Tesseract via PyMuPDF) échoue sous Windows sur un fichier temporaire verrouillé ; il fonctionne sous Linux/Docker.
+- Qwen3:14b et Qwen2.5-VL se partagent 8 Go de VRAM : le VLM est libéré une minute après usage.
+- Les équipements et l'historique sont des données de démonstration.
+- Le bot Telegram est testé contre l'API réelle, mais pas sur Telegram même : aucun jeton de bot n'est configuré.
+- La garantie (dates et durées) et l'historique des équipements sont des données fictives de démonstration.
+- `src/indexing/qdrant_indexer.py` et `src/reranking/dataset.py` visent l'ancien corpus fictif et sont conservés
+  à titre historique.

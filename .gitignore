@@ -5,3 +5,14 @@ __pycache__/
 *.pyc
 data/chroma_db/
 data/queries/
+
+# Secrets locaux, sauvegardes et artefacts générés
+data/.secrets/
+backups/
+data/qdrant/
+data/reranking/models/
+data/corpus_processed/*/ocr/
+.pytest_cache/
+
+# Fichiers déposés par les utilisateurs (photos, PDF analysés)
+data/uploads/

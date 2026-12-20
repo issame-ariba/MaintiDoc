@@ -1,0 +1,14 @@
+# Contexte de build Docker : le code seulement (les données vivent dans le volume maintidoc_data)
+.venv/
+venv/
+.git/
+backups/
+data/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+.kilo/
+.env
+notebooks/
+docs/*.mp4
+docs/*.pdf

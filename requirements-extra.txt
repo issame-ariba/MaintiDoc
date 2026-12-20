@@ -1,4 +1,5 @@
 # Dépendances ajoutées lors de la finalisation (couche Docker séparée)
 PyJWT>=2.8
+langchain>=1.0          # create_agent + middlewares (src/agent/middleware_agent.py)
 langchain-mcp-adapters>=0.1
 pytest>=8

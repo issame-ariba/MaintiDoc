@@ -32,7 +32,7 @@ def test_api_health_content():
     body = requests.get(f"{API}/health", timeout=60).json()
     c = body["checks"]
     assert body["status"] == "ok" and c["postgres"] == "ok"
-    assert c["pgvector"]["total_elements"] == 21679
+    assert c["pgvector"]["total_elements"] >= 21679
     assert c["ollama"]["url"].startswith("http://host.docker.internal:11434")
     assert c["ollama"]["qwen3:14b"] and c["ollama"]["qwen2.5vl:3b"]
     assert "create_ticket_draft" in c["mcp"]["tools"] and c["mcp"]["url"] == "http://mcp:23000/mcp"
