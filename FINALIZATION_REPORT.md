@@ -163,7 +163,7 @@ d'accès journalisés dans `access_logs`.
 ## 6. Commits (branche `feature/security-auth`, **aucun poussé**)
 
 ```
-<documentation finale> Final pre-publication verification: docs, audit, access journeys, dependency lock
+5ef15f1 Final pre-publication verification: docs, audit, access journeys, dependency lock
 f816a43 Rerun the 150 scenarios on the final configuration: 110/150, security 11/11
 7201a51 Keep copyrighted material out of git and version the corpus manifest
 5295237 Enable BGE-M3/Qdrant in hybrid search (tuned on VAL), final reports and A/B/C status
