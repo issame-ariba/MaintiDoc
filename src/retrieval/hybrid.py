@@ -20,6 +20,8 @@ type, text (contexte), excerpt (fragment exact), image éventuelle.
 
 from __future__ import annotations
 
+import logging
+import os
 import json
 import re
 import threading
@@ -342,6 +344,28 @@ def translate_query(question: str, use_llm: bool = False, llm=None) -> str:
         return base
 
 
+RERANK_POOL = 20
+HYBRID_QDRANT = os.getenv("HYBRID_QDRANT", "auto")      # auto | on | off
+_qdrant_state: dict = {}
+
+
+def _qdrant_enabled() -> bool:
+    """Troisième liste BGE-M3/Qdrant : « on », « off », ou « auto » (si la collection existe, vérifié 1 fois/min)."""
+    if HYBRID_QDRANT == "off":
+        return False
+    if HYBRID_QDRANT == "on":
+        return True
+    now = time.time()
+    if now - _qdrant_state.get("checked", 0) > 60:
+        try:
+            from src.vectorstore import qdrant_bge
+
+            _qdrant_state.update(checked=now, ok=qdrant_bge.available())
+        except Exception:
+            _qdrant_state.update(checked=now, ok=False)
+    return _qdrant_state["ok"]
+
+
 def search(query: str | None, role: str, *, image_path=None, k: int = 6, rerank: str = "none",
            equipment_id: str | None = None, candidates: int = 40, use_images: bool = False,
            query_en: str | None = None, families: list[str] | None = None,
@@ -361,9 +385,33 @@ def search(query: str | None, role: str, *, image_path=None, k: int = 6, rerank:
     t = time.perf_counter()
     lexical = lexical_search(query_en, corpus_ids, candidates, types)
     timings["lexical_ms"] = round((time.perf_counter() - t) * 1000)
-    # Le plein texte est plus précis que CLIP sur des fragments techniques : poids double
-    fused = rrf_fuse(lexical, lexical, dense)
-    sources = _group_by_page(fused, k)
+    lists = [lexical, lexical, dense]   # plein texte plus précis que CLIP sur des fragments : poids double
+    if _qdrant_enabled():
+        t = time.perf_counter()
+        try:
+            from src.vectorstore import qdrant_bge
+
+            lists.append(qdrant_bge.search(query_en, corpus_ids, candidates))
+            timings["qdrant_bge_m3_ms"] = round((time.perf_counter() - t) * 1000)
+        except Exception as exc:          # Qdrant/BGE-M3 indisponible : fusion sans cette liste
+            timings["qdrant_failed"] = 1
+            logging.getLogger(__name__).warning("Qdrant/BGE-M3 indisponible : %s", exc)
+    fused = rrf_fuse(*lists)
+    if rerank in ("base", "adapted"):
+        # Reranking cross-encoder (initial ou adapté aux manuels) sur 20 pages candidates, requête anglaise
+        pool = _group_by_page(fused, max(k, RERANK_POOL))
+        t = time.perf_counter()
+        try:
+            from src.reranking.reranker import rerank as cross_rerank
+
+            sources = cross_rerank(query_en, pool, kind=rerank, text_key="text")[:k]
+            timings["rerank_ms"] = round((time.perf_counter() - t) * 1000)
+        except Exception as exc:          # modèle absent : ordre de fusion conservé, signalé
+            sources = pool[:k]
+            timings["rerank_failed"] = 1
+            logging.getLogger(__name__).warning("reranking indisponible : %s", exc)
+    else:
+        sources = _group_by_page(fused, k)
     img_hits = image_search(role, query=query_en, k=3, families=families) if use_images else []
     timings["total_ms"] = round((time.perf_counter() - t0) * 1000)
     return SearchResult(sources=sources, timings_ms=timings, image_hits=img_hits, query_en=query_en,

@@ -59,6 +59,7 @@ def _format_sources(sources: list[dict]) -> str:
 
 KEEP_ALIVE = os.getenv("OLLAMA_KEEP_ALIVE", "30m")
 QUERY_REWRITE = os.getenv("RAG_QUERY_REWRITE", "1") == "1"
+RERANK = os.getenv("RAG_RERANK", "none")          # none | base | adapted (voir reports/RERANKER_METRICS.md)
 
 
 @lru_cache(maxsize=2)
@@ -147,7 +148,7 @@ def _ambiguous_equipment(question: str, sources: list[dict]) -> list[str]:
     return eqs if len(eqs) > 1 else []
 
 
-def answer_question(question: str, user: dict, *, k: int = 6, rerank: str = "none",
+def answer_question(question: str, user: dict, *, k: int = 6, rerank: str | None = None,
                     equipment_id: str | None = None, extra_context: str = "",
                     model: str | None = None, llm=None) -> MaintiDocAnswer:
     """Point d'entrée RAG (API, Streamlit, bot, agent LangGraph)."""
@@ -171,7 +172,8 @@ def answer_question(question: str, user: dict, *, k: int = 6, rerank: str = "non
     t = time.perf_counter()
     query_en = hybrid.translate_query(query, use_llm=QUERY_REWRITE and llm is None)
     latency["rewrite_ms"] = round((time.perf_counter() - t) * 1000)
-    res = hybrid.search(query, user["role"], k=k, rerank=rerank, equipment_id=equipment_id, query_en=query_en)
+    res = hybrid.search(query, user["role"], k=k, rerank=rerank or RERANK, equipment_id=equipment_id,
+                        query_en=query_en)
     latency.update(res.timings_ms)
     sources = res.sources
     if not sources:

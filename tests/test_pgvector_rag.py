@@ -13,9 +13,14 @@ from src.database.connection import get_connection
 from src.retrieval import hybrid
 from src.utils.paths import existing_project_file
 
+# Éléments issus de l'indexation d'origine (texte, tableaux, images, descriptions initiales) : 21 679.
+# Les descriptions de figures ajoutées ensuite (scripts/describe_missing_figures.py) s'y ajoutent seules.
 EXPECTED = {"grundfos-cr-cri-crn-crt-installation-operating-instructions": 733,
             "atlas-copco-compressed-air-manual-9th-edition": 2239,
             "skf-bearing-maintenance-handbook": 18707}
+BASE_TOTAL = 21679
+ADDED_DESCRIPTIONS_SQL = (f"SELECT metadata->>'corpus_document_id', count(*) FROM {COLLECTION_NAME} "
+                          "WHERE metadata ? 'description_model' GROUP BY 1")
 
 
 @pytest.fixture(scope="module")
@@ -33,14 +38,18 @@ def test_pgvector_extension_and_dimension(conn):
 def test_index_contains_exactly_the_three_documents(conn):
     rows = dict(conn.execute(f"SELECT metadata->>'corpus_document_id', count(*) FROM {COLLECTION_NAME} "
                              "GROUP BY 1").fetchall())
-    assert rows == EXPECTED and sum(rows.values()) == 21679
+    added = dict(conn.execute(ADDED_DESCRIPTIONS_SQL).fetchall())
+    assert {d: rows[d] - added.get(d, 0) for d in rows} == EXPECTED        # rien supprimé ni modifié
+    assert sum(rows.values()) == BASE_TOTAL + sum(added.values())
     assert not conn.execute(f"SELECT 1 FROM {COLLECTION_NAME} WHERE metadata->>'pdf' ILIKE '%attention%' "
                             "LIMIT 1").fetchone()
 
 
 def test_index_stats_matches_active_corpus():
     s = hybrid.index_stats()
-    assert s["backend"] == "PGVector" and s["total_elements"] == 21679
+    with get_connection() as c:
+        added = sum(n for _, n in c.execute(ADDED_DESCRIPTIONS_SQL).fetchall())
+    assert s["backend"] == "PGVector" and s["total_elements"] == BASE_TOTAL + added
     assert {d["manufacturer"] for d in s["documents"]} == {"Grundfos", "Atlas Copco", "SKF"}
 
 

@@ -3,7 +3,7 @@ Rapport comparatif du reranking (Étape 2 — L2.5) : nDCG@5 et MRR@10.
 
 Configurations comparées :
     none     : ordre de la recherche de premier niveau, sans reranker
-    base     : reranker initial (mmarco-mMiniLMv2, non adapté)
+    base     : reranker initial (cross-encoder BASE_MODEL_NAME, non adapté)
     adapted  : reranker adapté MaintiDoc (dernière version)
 
 Deux protocoles, sur des données réelles du projet (aucune valeur saisie à la main) :

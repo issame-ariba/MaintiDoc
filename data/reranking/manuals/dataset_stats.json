@@ -1,0 +1,22 @@
+{
+ "examples": 1138,
+ "rejected_unverified": 59,
+ "passages_used": 400,
+ "splits": {
+  "train": 949,
+  "val": 89,
+  "test": 100
+ },
+ "by_manufacturer": {
+  "Grundfos": 260,
+  "Atlas Copco": 399,
+  "SKF": 479
+ },
+ "negatives_per_example": 4,
+ "seed": 13,
+ "question_models": {
+  "qwen3:14b": 54,
+  "qwen2.5vl:3b": 346
+ },
+ "sha256": "f5b75e3e045c6acf777488076a17d4bc06ae071ff698b64655f2557b0dc7c5f2"
+}
