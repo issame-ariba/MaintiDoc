@@ -108,7 +108,7 @@ for t in shown:
                 st.markdown(f"**{label}** : {t.get(key) or '—'}")
             if t["sources"]:
                 st.markdown("**Sources documentaires** : " + " ; ".join(
-                    f"{s.get('manufacturer') or s.get('document')} p. {s['page']}" for s in t["sources"]))
+                    f"{s.get('manufacturer') or s.get('document')} p. {s.get('page') or '?'}" for s in t["sources"]))
             if t.get("decision_comment"):
                 st.markdown(f"**Motif de la décision** : {t['decision_comment']}")
             st.caption(f"Date : {t['created_at']} · Statut : {t['status_label']} · Empreinte "

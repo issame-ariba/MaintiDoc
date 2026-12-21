@@ -37,7 +37,8 @@ class Citation(BaseModel):
     title: str
     manufacturer: str | None = None
     version: str | None = None
-    page: int
+    page: int | None = Field(description="Page physique du PDF ; None si elle n'a pas pu être établie.")
+    page_label: str | None = Field(default=None, description="Numéro imprimé sur la page, s'il diffère.")
     type: Literal["texte", "tableau", "description_image"]
     excerpt: str = Field(max_length=400)
 

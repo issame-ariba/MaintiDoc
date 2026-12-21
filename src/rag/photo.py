@@ -58,7 +58,7 @@ def analyze_photo(image_path: str | Path) -> PhotoAnalysis:
 
 
 def answer_photo(image_path: str | Path, user: dict, question: str = "", *,
-                 analysis: PhotoAnalysis | None = None, rerank: str = "adapted", llm=None) -> MaintiDocAnswer:
+                 analysis: PhotoAnalysis | None = None, rerank: str | None = None, llm=None) -> MaintiDocAnswer:
     from src.retrieval import hybrid
 
     t0 = time.perf_counter()
@@ -96,6 +96,8 @@ def answer_photo(image_path: str | Path, user: dict, question: str = "", *,
         parts.append(f"Équipement : {equipment}.")
     ans = answer_question(" ".join(parts), user, equipment_id=equipment, rerank=rerank,
                           extra_context=analysis.description, llm=llm)
-    ans.images = ans.images or figure_refs
+    # Figures visuellement proches de la photo d'abord, puis figures des pages citées
+    seen = {f.path for f in figure_refs}
+    ans.images = figure_refs + [i for i in ans.images if i.path not in seen]
     ans.latency_ms = {**ans.latency_ms, "vlm_ms": vlm_ms, "total_ms": round((time.perf_counter() - t0) * 1000)}
     return ans

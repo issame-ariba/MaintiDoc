@@ -37,6 +37,14 @@ def render_image(path, caption: str = "", width="stretch") -> bool:
         return False
 
 
+def page_label(item: dict) -> str:
+    """« page 79 du PDF (n° imprimé 75) », ou un aveu explicite si la page n'a pas pu être établie."""
+    if not item.get("page"):
+        return "page non établie"
+    printed = item.get("page_label")
+    return f"page {item['page']} du PDF" + (f" (n° imprimé {printed})" if printed else "")
+
+
 def render_citations(citations: list[dict]) -> None:
     if not citations:
         return
@@ -44,7 +52,7 @@ def render_citations(citations: list[dict]) -> None:
         for c in citations:
             with st.container(border=True):
                 st.markdown(f"**{c.get('source_id', '')} · {c.get('manufacturer') or ''} — {c.get('title')}**  \n"
-                            f"Version {c.get('version') or 'n/a'} · **page {c.get('page')}** · {c.get('type')}")
+                            f"Version {c.get('version') or 'n/a'} · **{page_label(c)}** · {c.get('type')}")
                 st.caption(c.get("excerpt") or "")
 
 

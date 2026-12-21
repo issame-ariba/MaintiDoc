@@ -2,7 +2,7 @@ import streamlit as st
 from PIL import Image
 
 from src.retrieval import hybrid
-from src.ui.common import current_user, render_image
+from src.ui.common import current_user, page_label, render_image
 
 user = current_user()
 
@@ -36,7 +36,7 @@ if go:
             figs = hybrid.image_search(user["role"], query=res.query_en, k=3, families=families)
             for i, s in enumerate(res.sources, 1):
                 with st.container(border=True):
-                    st.markdown(f"**{i}. {s['manufacturer']} — {s['title']}** · **page {s['page']}** · {s['type']} · "
+                    st.markdown(f"**{i}. {s['manufacturer']} — {s['title']}** · **{page_label(s)}** · {s['type']} · "
                                 f"score RRF {s['score']:.4f}")
                     st.write(s["text"])
                     if s["type"] == "tableau" and s.get("image"):

@@ -20,6 +20,17 @@ from src.security.auth import get_current_user, render_sidebar_auth, require_aut
 if not require_auth():
     st.stop()
 
+
+
+@st.cache_resource
+def _warm_up() -> None:
+    """Une fois par serveur : modèles et index chargés avant la première question."""
+    from src.retrieval import hybrid
+
+    hybrid.warm_up()
+
+
+_warm_up()
 user = get_current_user()
 st.session_state.setdefault("messages", [])
 st.session_state.setdefault("thread_id", uuid.uuid4().hex)
