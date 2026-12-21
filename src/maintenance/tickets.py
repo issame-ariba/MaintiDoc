@@ -36,6 +36,7 @@ import threading
 from datetime import datetime, timezone
 
 from src.database.connection import get_connection
+from src.integrations import n8n
 from src.security.permissions import AuthorizationError, check_machine_access, log_access
 
 BROUILLON = "brouillon"
@@ -52,7 +53,8 @@ LEGACY_STATUS = {"draft": BROUILLON, "confirmed": VALIDE, "ouvert": VALIDE, "en_
 AUTHOR_ROLES = ("technicien", "responsable")
 VALIDATOR_ROLES = ("responsable",)
 PRIORITIES = ("basse", "moyenne", "haute", "critique")
-ORIGINS = ("humain", "agent_ia")
+ORIGINS = ("humain", "agent_ia", "n8n")
+AUTOMATED_CHANNELS = ("agent", "mcp", "n8n")      # jamais de décision ni de soumission par ces canaux
 TEXT_FIELDS = ("title", "description", "symptoms", "diagnosis", "probable_cause", "recommended_action")
 LIMITS = {"title": 120, "description": 2000, "symptoms": 1000, "diagnosis": 1500, "probable_cause": 1000,
           "recommended_action": 1500}
@@ -115,6 +117,7 @@ def init_schema() -> None:
                   ('BRG-301', 'Palier à roulements du ventilateur de tirage', 'Chaufferie', 'haute'),
                   ('BRG-302', 'Roulements du moteur de convoyeur', 'Zone Conditionnement', 'normale')
                 ON CONFLICT (code) DO NOTHING""")
+        n8n.init_schema()
         _ready = True
 
 
@@ -270,7 +273,8 @@ def create_ticket(actor: dict, equipment_id: str, *, title: str, description: st
              now, actor["email"], now)).fetchone()
         ticket = _row(row)
         _event(conn, ticket["id"], "create", actor, None, BROUILLON,
-               "proposition de l'agent IA" if origin == "agent_ia" else "")
+               {"agent_ia": "proposition de l'agent IA", "n8n": "alerte reçue de n8n"}.get(origin, ""))
+        n8n.enqueue(conn, ticket, "create", None, BROUILLON, actor.get("role"))
         conn.commit()
     _audit("create_ticket", actor, True, f"ticket #{ticket['id']} {code} (brouillon, origine {origin})")
     return ticket
@@ -356,8 +360,10 @@ def _transition(actor: dict, ticket_id: int, action: str, allowed_from: tuple[st
         now = _now()
         conn.execute(f"UPDATE maintenance_tickets SET statut=%s, mis_a_jour_le=%s{extra_sets} WHERE id=%s",
                      (target, now, *extra_params, ticket["id"]))
-        _event(conn, ticket["id"], action, actor, ticket["status"], target, comment)
+        before = ticket["status"]
+        _event(conn, ticket["id"], action, actor, before, target, comment)
         ticket = _load(conn, ticket["id"])
+        n8n.enqueue(conn, ticket, action, before, target, actor.get("role"))
         conn.commit()
     _audit(action, actor, True, f"ticket #{ticket_id} -> {target}")
     return ticket
@@ -367,6 +373,8 @@ def submit_ticket(actor: dict, ticket_id: int, comment: str = "") -> dict:
     """BROUILLON -> EN ATTENTE DE VALIDATION (action humaine de l'auteur ou d'un responsable)."""
     init_schema()
     _check_actor(actor, AUTHOR_ROLES, "submit_ticket")
+    if actor.get("channel") == n8n.CHANNEL:
+        _deny(actor, "submit_ticket", "Une automatisation ne peut pas soumettre un ticket : un humain doit le relire.")
 
     def _check(t):
         if t["created_by"] != actor["email"] and actor["role"] != "responsable":
@@ -380,7 +388,7 @@ def submit_ticket(actor: dict, ticket_id: int, comment: str = "") -> dict:
 def _decide(actor: dict, ticket_id: int, decision: str, comment: str, expected_hash: str | None) -> dict:
     init_schema()
     _check_actor(actor, VALIDATOR_ROLES, f"{decision}_ticket")
-    if actor.get("channel") in ("agent", "mcp"):
+    if actor.get("channel") in AUTOMATED_CHANNELS:
         _deny(actor, f"{decision}_ticket", "La validation est réservée à une action humaine explicite.")
 
     def _check(t):
@@ -432,7 +440,7 @@ def reissue_approval(actor: dict, ticket_id: int) -> str:
     """Nouveau jeton pour un ticket VALIDÉ non encore transmis (ex. MCP indisponible au moment de valider)."""
     init_schema()
     _check_actor(actor, VALIDATOR_ROLES, "reissue_approval")
-    if actor.get("channel") in ("agent", "mcp"):
+    if actor.get("channel") in AUTOMATED_CHANNELS:
         _deny(actor, "reissue_approval", "L'approbation est réservée à une action humaine explicite.")
     ticket = get_ticket(actor, ticket_id)
     if ticket["status"] != VALIDE:
@@ -489,6 +497,7 @@ def register_approved_ticket(actor: dict, equipment_id: str, title: str, descrip
         conn.execute("UPDATE ticket_approvals SET used_at=%s WHERE jti=%s", (now, claims["jti"]))
         _event(conn, ticket["id"], "create_work_order", actor, VALIDE, VALIDE, f"ordre de travail {work_order}")
         ticket = _load(conn, ticket["id"])
+        n8n.enqueue(conn, ticket, "work_order_created", VALIDE, VALIDE, actor.get("role"))
         conn.commit()
     _audit("create_ticket", actor, True, f"{work_order} créé pour le ticket #{ticket['id']}")
     return {"status": "created", "idempotent": False, "ticket": ticket}

@@ -24,6 +24,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.chdir(ROOT)
+os.environ.setdefault("WORKFLOW_CHECKPOINT", "memory")      # la persistance a son propre test (test_workflow.py)
+os.environ["N8N_WEBHOOK_URL"] = ""                          # aucun envoi n8n réel pendant les tests
 
 TEST_DOMAIN = "pytest.maintidoc.local"
 TEST_MCP_PORT = int(os.getenv("TEST_MCP_PORT", "23999"))

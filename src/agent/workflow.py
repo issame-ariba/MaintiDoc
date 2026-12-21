@@ -49,7 +49,7 @@ from langgraph.types import Command, interrupt
 from pydantic import BaseModel, Field
 
 from src.maintenance import tickets
-from src.rag.chain import detect_equipment
+from src.rag.chain import detect_equipment, page_text
 from src.security.input_validator import detect_injection, sanitize_user_input
 
 TICKET_RE = re.compile(r"\bticket|\bsignal(?:er|ement)|demande d'intervention|\bouvr(?:e|ir) un|"
@@ -195,7 +195,7 @@ def draft(state: WorkflowState, config) -> dict:
     """Proposition de ticket (Qwen3 structuré si disponible, sinon gabarit) — statut BROUILLON."""
     llm = (config.get("configurable") or {}).get("draft_llm")
     ans = state.get("answer", {})
-    cites = "; ".join(f"{c.get('manufacturer')} p.{c.get('page')}" for c in ans.get("citations", [])[:4])
+    cites = "; ".join(f"{c.get('manufacturer')} {page_text(c.get('page'))}" for c in ans.get("citations", [])[:4])
     proposal = None
     try:
         if llm is None:
@@ -341,7 +341,13 @@ def build_workflow(checkpointer=None):
 
 @lru_cache(maxsize=1)
 def get_workflow():
-    return build_workflow()
+    from src.agent.checkpoint import get_checkpointer
+
+    return build_workflow(get_checkpointer())
+
+
+def _safe_user(user: dict) -> dict:
+    return {k: user[k] for k in ("id", "email", "role", "is_active") if k in user}
 
 
 def start(user: dict, question: str, image_path: str | None = None, *, thread_id: str | None = None,
@@ -349,9 +355,17 @@ def start(user: dict, question: str, image_path: str | None = None, *, thread_id
     graph = graph or get_workflow()
     thread_id = thread_id or uuid.uuid4().hex
     config = {"configurable": {"thread_id": thread_id, "llm": llm, "draft_llm": draft_llm}}
-    safe_user = {k: user[k] for k in ("id", "email", "role", "is_active") if k in user}
+    safe_user = _safe_user(user)
     graph.invoke({"user": safe_user, "question": question, "image_path": image_path, "events": []}, config)
-    return _result(graph, thread_id, config)
+    return _finish(graph, thread_id, config)
+
+
+def _finish(graph, thread_id: str, config: dict) -> dict:
+    """Résultat ; un fil terminé est effacé des points de reprise (il contient la question de l'utilisateur)."""
+    out = _result(graph, thread_id, config)
+    if out["status"] == "done":
+        graph.checkpointer.delete_thread(thread_id)
+    return out
 
 
 def _result(graph, thread_id: str, config: dict) -> dict:
@@ -376,8 +390,10 @@ def resume(user: dict, thread_id: str, action: str, *, graph=None) -> dict:
         raise ValueError("Aucun workflow en attente de décision pour ce fil.")
     if (snap.values.get("user") or {}).get("email") != user.get("email"):
         raise PermissionError("Seul l'utilisateur qui a lancé ce workflow peut décider de sa proposition.")
-    graph.invoke(Command(resume={"action": action, "email": user.get("email")}), config)
-    return _result(graph, thread_id, config)
+    # Droits ACTUELS de l'utilisateur, pas ceux enregistrés au lancement (le fil peut dater de plusieurs jours)
+    graph.invoke(Command(resume={"action": action, "email": user.get("email")}, update={"user": _safe_user(user)}),
+                 config)
+    return _finish(graph, thread_id, config)
 
 
 def mermaid() -> str:

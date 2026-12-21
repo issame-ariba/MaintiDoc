@@ -1,0 +1,143 @@
+{
+  "name": "MaintiDoc - événements de tickets",
+  "nodes": [
+    {
+      "id": "a1",
+      "name": "Webhook MaintiDoc",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "maintidoc-tickets",
+        "responseMode": "lastNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "webhookId": "maintidoc-tickets"
+    },
+    {
+      "id": "a2",
+      "name": "Vérifier la signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Vérifie la signature HMAC-SHA256 envoyée par MaintiDoc sur le corps BRUT, puis rend l'événement.\nconst crypto = require('crypto');\nconst secret = $env.N8N_WEBHOOK_SECRET || '';\nconst h = $input.first().json.headers;\nconst body = await this.helpers.getBinaryDataBuffer(0, 'data');\nconst ts = String(h['x-maintidoc-timestamp'] || '');\nif (secret.length < 32) throw new Error('N8N_WEBHOOK_SECRET absent');\nif (!/^\\d{9,12}$/.test(ts) || Math.abs(Date.now() / 1000 - Number(ts)) > 300) throw new Error('Horodatage périmé');\nconst wanted = Buffer.from('sha256=' + crypto.createHmac('sha256', secret).update(ts + '.').update(body).digest('hex'));\nconst got = Buffer.from(String(h['x-maintidoc-signature'] || ''));\nif (got.length !== wanted.length || !crypto.timingSafeEqual(got, wanted)) throw new Error('Signature invalide');\nreturn [{ json: JSON.parse(body.toString('utf8')) }];"
+      }
+    },
+    {
+      "id": "a3",
+      "name": "Validation humaine requise ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.human_validation_required }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a4",
+      "name": "Préparer la notification au responsable",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        680,
+        -100
+      ],
+      "parameters": {
+        "jsCode": "// Texte de notification. À relier à Slack, e-mail, Teams… : aucun envoi externe n'est configuré ici.\nconst e = $input.first().json, t = e.ticket;\nreturn [{ json: { event_id: e.event_id, notification:\n  `Ticket #${t.id} (${t.equipment_id}, priorité ${t.priority}) : « ${t.title} » attend la décision d'un responsable dans MaintiDoc.` } }];"
+      }
+    },
+    {
+      "id": "a5",
+      "name": "Journaliser l'événement",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        680,
+        100
+      ],
+      "parameters": {
+        "jsCode": "const e = $input.first().json;\nreturn [{ json: { event_id: e.event_id, type: e.type, ticket: e.ticket.id, status: e.ticket.status } }];"
+      }
+    }
+  ],
+  "connections": {
+    "Webhook MaintiDoc": {
+      "main": [
+        [
+          {
+            "node": "Vérifier la signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Vérifier la signature": {
+      "main": [
+        [
+          {
+            "node": "Validation humaine requise ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validation humaine requise ?": {
+      "main": [
+        [
+          {
+            "node": "Préparer la notification au responsable",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Journaliser l'événement",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "id": "maintidocEvents01"
+}

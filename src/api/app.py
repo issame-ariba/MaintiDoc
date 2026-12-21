@@ -18,18 +18,21 @@ from __future__ import annotations
 import io
 from contextlib import asynccontextmanager
 import logging
+import threading
 import time
 import uuid
 from collections import defaultdict, deque
 from typing import Literal
 
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile, status
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from src.api import auth
 from src.config import DATA_DIR
+from src.integrations import n8n
 from src.maintenance import service, tickets
 from src.security.permissions import AuthorizationError, log_access
 from src.security.tokens import TokenError
@@ -41,7 +44,13 @@ logger = logging.getLogger("maintidoc.api")
 async def lifespan(_app):
     auth.init_tables()          # migrations additives et idempotentes
     tickets.init_schema()
+    from src.retrieval import hybrid
+
+    hybrid.warm_up()
+    stop = threading.Event()
+    n8n.start_dispatcher(stop)  # sans effet si N8N_WEBHOOK_URL n'est pas configurée
     yield
+    stop.set()
 
 
 app = FastAPI(lifespan=lifespan, title="MaintiDoc API", version="2.0.0",
@@ -151,6 +160,17 @@ class InterventionIn(BaseModel):
     status: Literal["cloturee", "en_cours"] = "cloturee"
 
 
+class AlertIn(BaseModel):
+    """Alerte de maintenance envoyée par n8n (supervision, formulaire, e-mail…)."""
+    model_config = {"extra": "forbid"}
+
+    equipment_id: str = Field(pattern=r"^[A-Za-z]{2,5}-\d{2,5}$")
+    title: str = Field(min_length=3, max_length=120)
+    description: str = Field(min_length=3, max_length=2000)
+    symptoms: str = Field("", max_length=1000)
+    priority: Literal["basse", "moyenne", "haute", "critique"] = "moyenne"
+
+
 class LinkIn(BaseModel):
     code: str = Field(min_length=8, max_length=20)
     telegram_user_id: int
@@ -251,6 +271,10 @@ def health():
         checks["qdrant_bge_m3"] = qdrant_bge.health()      # 3e liste RRF, optionnelle (HYBRID_QDRANT)
     except Exception as exc:
         checks["qdrant_bge_m3"] = f"indisponible: {exc.__class__.__name__}"
+    try:
+        checks["n8n"] = n8n.health()
+    except Exception as exc:
+        checks["n8n"] = f"indisponible: {exc.__class__.__name__}"
     ok = (checks["postgres"] == "ok" and isinstance(checks["pgvector"], dict)
           and checks["pgvector"].get("total_elements", 0) > 0)
     return {"status": "ok" if ok else "degraded", "checks": checks}
@@ -465,3 +489,31 @@ def refuse_ticket(ticket_id: int, body: DecisionIn, user: dict = Depends(current
 def revise_ticket(ticket_id: int, user: dict = Depends(current_user)):
     """REFUSÉ → BROUILLON (reprise par l'auteur)."""
     return _call(tickets.revise_ticket, user, ticket_id)
+
+
+# ---------------------------------------------------------------------------
+# n8n : alertes entrantes signées -> BROUILLON uniquement
+# ---------------------------------------------------------------------------
+@app.post("/integrations/n8n/alerts", tags=["n8n"], status_code=201)
+async def n8n_alert(request: Request, response: Response, x_maintidoc_timestamp: str | None = Header(None),
+                    x_maintidoc_signature: str | None = Header(None),
+                    x_maintidoc_event_id: str | None = Header(None)):
+    """Créer un BROUILLON depuis une alerte n8n signée (HMAC-SHA256). Soumission et validation restent humaines."""
+    body = await request.body()
+    if len(body) > 16_384:
+        raise HTTPException(413, "Alerte trop volumineuse (16 Ko maximum).")
+    try:
+        n8n.verify(body, x_maintidoc_timestamp, x_maintidoc_signature)
+    except n8n.SignatureError as exc:
+        log_access("n8n_alert", None, None, False, str(exc))
+        raise HTTPException(401, str(exc)) from None
+    rate_limited({"email": "service:n8n"})
+    try:
+        alert = AlertIn.model_validate_json(body)
+    except ValidationError as exc:
+        raise HTTPException(422, [{"champ": ".".join(map(str, e["loc"])), "erreur": e["msg"]}
+                                  for e in exc.errors()]) from None
+    result = await run_in_threadpool(_call, n8n.receive_alert, x_maintidoc_event_id or "", body, alert.model_dump())
+    if result["duplicate"]:
+        response.status_code = 200
+    return result

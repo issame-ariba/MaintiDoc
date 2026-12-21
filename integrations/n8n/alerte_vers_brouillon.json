@@ -1,0 +1,102 @@
+{
+  "name": "MaintiDoc - alerte de supervision vers brouillon",
+  "nodes": [
+    {
+      "id": "b1",
+      "name": "Alerte de supervision",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "supervision-alerte",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "webhookId": "supervision-alerte"
+    },
+    {
+      "id": "b2",
+      "name": "Contrôler et signer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Alerte de supervision -> brouillon MaintiDoc. Le jeton de l'émetteur est contrôlé, le corps est signé.\nconst crypto = require('crypto');\nconst { headers, body } = $input.first().json;\nconst secret = $env.N8N_WEBHOOK_SECRET || '', token = $env.SUPERVISION_TOKEN || '';\nconst sha = v => crypto.createHash('sha256').update(String(v)).digest();\nif (secret.length < 32) throw new Error('N8N_WEBHOOK_SECRET absent');\nif (token.length < 24 || !crypto.timingSafeEqual(sha(headers['x-supervision-token'] || ''), sha(token))) throw new Error('Émetteur non autorisé');\nconst alert = { equipment_id: body.equipment_id, title: body.title, description: body.description,\n                symptoms: body.symptoms || '', priority: body.priority || 'moyenne' };\nconst payload = JSON.stringify(alert), ts = String(Math.floor(Date.now() / 1000));\n// Même alerte renvoyée = même identifiant : MaintiDoc ne crée pas de doublon.\nconst event = String(body.alert_id || crypto.createHash('sha256').update(payload).digest('hex'));\nreturn [{ json: { payload, ts, event,\n  signature: 'sha256=' + crypto.createHmac('sha256', secret).update(ts + '.' + payload).digest('hex') } }];"
+      }
+    },
+    {
+      "id": "b3",
+      "name": "Créer le brouillon MaintiDoc",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.MAINTIDOC_API_URL }}/integrations/n8n/alerts",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-MaintiDoc-Timestamp",
+              "value": "={{ $json.ts }}"
+            },
+            {
+              "name": "X-MaintiDoc-Event-Id",
+              "value": "={{ $json.event }}"
+            },
+            {
+              "name": "X-MaintiDoc-Signature",
+              "value": "={{ $json.signature }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.payload }}",
+        "options": {
+          "timeout": 15000
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Alerte de supervision": {
+      "main": [
+        [
+          {
+            "node": "Contrôler et signer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Contrôler et signer": {
+      "main": [
+        [
+          {
+            "node": "Créer le brouillon MaintiDoc",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "id": "maintidocAlert001"
+}

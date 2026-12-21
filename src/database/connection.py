@@ -32,8 +32,8 @@ def _validate_db_password(password: str | None) -> None:
         )
 
 
-def get_connection(dbname: str | None = None, connect_timeout: int = 5):
-    """Créer une connexion à la base PostgreSQL MaintiDoc."""
+def connection_params(dbname: str | None = None, connect_timeout: int = 5) -> dict:
+    """Paramètres validés de la base PostgreSQL MaintiDoc."""
 
     required_vars = [
         "DB_HOST",
@@ -52,7 +52,7 @@ def get_connection(dbname: str | None = None, connect_timeout: int = 5):
 
     _validate_db_password(os.getenv("DB_PASSWORD"))
 
-    return psycopg.connect(
+    return dict(
         host=os.getenv("DB_HOST"),
         port=int(os.getenv("DB_PORT")),
         dbname=dbname or os.getenv("DB_NAME"),
@@ -60,3 +60,8 @@ def get_connection(dbname: str | None = None, connect_timeout: int = 5):
         password=os.getenv("DB_PASSWORD"),
         connect_timeout=connect_timeout,
     )
+
+
+def get_connection(dbname: str | None = None, connect_timeout: int = 5):
+    """Créer une connexion à la base PostgreSQL MaintiDoc."""
+    return psycopg.connect(**connection_params(dbname, connect_timeout))

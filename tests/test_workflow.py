@@ -152,3 +152,32 @@ def test_consulter_garantie_dates():
     assert w["end_date"] == "2027-03-15" and w["status"] == "sous_garantie" and w["days_remaining"] == 86
     w2 = warranty.consulter_garantie(actor, "CMP-205", today=date(2026, 12, 19))
     assert w2["status"] == "expiree"
+
+
+def test_pending_decision_survives_an_api_restart(run, users, monkeypatch):
+    """Points de reprise PostgreSQL : un second processus (graphe neuf) reprend la proposition en attente."""
+    from langgraph.checkpoint.postgres import PostgresSaver
+
+    from src.agent import checkpoint
+    from src.database.connection import get_connection
+
+    monkeypatch.setenv("WORKFLOW_CHECKPOINT", "postgres")
+    checkpoint.get_checkpointer.cache_clear()
+    try:
+        first = checkpoint.get_checkpointer()
+        assert isinstance(first, PostgresSaver)
+        fake = FakeLLM()
+        r = workflow.start(users["tech"], "Ouvrir un ticket pour PMP-101 : fuite après redémarrage", llm=fake,
+                           draft_llm=fake, graph=workflow.build_workflow(first))
+        assert r["status"] == "awaiting_human"
+        checkpoint.get_checkpointer.cache_clear()                      # nouveau processus simulé
+        again = workflow.build_workflow(checkpoint.get_checkpointer())
+        with pytest.raises(PermissionError):
+            workflow.resume(users["resp"], r["thread_id"], "submit", graph=again)
+        done = workflow.resume(users["tech"], r["thread_id"], "submit", graph=again)
+        assert done["review"]["ticket_status"] == tickets.EN_ATTENTE
+        with get_connection() as conn:                                 # fil terminé : rien n'est conservé
+            assert conn.execute("SELECT count(*) FROM checkpoints WHERE thread_id=%s",
+                                (r["thread_id"],)).fetchone()[0] == 0
+    finally:
+        checkpoint.get_checkpointer.cache_clear()
