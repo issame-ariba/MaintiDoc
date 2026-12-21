@@ -4,15 +4,16 @@ de l'agent LangGraph et du serveur MCP.
 
     question (FR/EN)
       ├─ traduction en mots-clés anglais (glossaire + LLM optionnel) : le corpus est en anglais
-      ├─ routage documentaire (Grundfos / Atlas Copco / SKF) selon les termes ou l'équipement
-      ├─ 1. recherche dense CLIP ViT-B-32 (cosinus, index HNSW pgvector)
-      ├─ 2. recherche plein texte PostgreSQL (tsvector 'english', ts_rank_cd)
-      └─ fusion Reciprocal Rank Fusion (k = 60), regroupement par page,
-         contexte étendu lu dans le fichier de la page (citation = document + page exacte)
+      ├─ routage : filtre strict si fabricant ou équipement nommé, simple bonus sinon
+      ├─ 1. BGE-M3 multilingue sur les passages de page (Qdrant)
+      ├─ 2. BM25 sur les mêmes passages (src/retrieval/lexical.py)
+      ├─ 3. plein texte IDF sur les fragments PGVector (texte, tableaux, descriptions de figures)
+      ├─ 4. recherche dense CLIP ViT-B-32 (cosinus, index HNSW pgvector)
+      ├─ fusion Reciprocal Rank Fusion au niveau de la PAGE
+      └─ reranking multilingue des 10 premières pages (repli : ordre de fusion)
 
 Les fragments indexés (21 679) ne sont PAS recalculés : cette couche lit la
-table existante ``maintidoc_clip_vit_b32``. Seul un index GIN plein texte est
-ajouté (migration additive, idempotente).
+table existante ``maintidoc_clip_vit_b32``.
 
 Chaque source renvoyée porte : doc_id, title, manufacturer, version, page,
 type, text (contexte), excerpt (fragment exact), image éventuelle.
@@ -35,11 +36,9 @@ from src.config import COLLECTION_NAME
 from src.corpus import load_active_documents
 from src.utils.paths import existing_project_file
 
-RRF_K = 60
+RRF_K = 10
 ROLES = ("lecteur", "technicien", "responsable")
 TEXT_TYPES = ["texte", "tableau", "description_image"]
-_fts_lock = threading.Lock()
-_fts_ready = False
 
 # ---------------------------------------------------------------------------
 # Routage documentaire
@@ -116,7 +115,8 @@ def glossary_translate(question: str) -> str:
     return " ".join(dict.fromkeys(" ".join(out).split()))
 
 
-def route_families(text: str, equipment_id: str | None = None) -> list[str]:
+def explicit_families(text: str, equipment_id: str | None = None) -> list[str]:
+    """Familles désignées sans ambiguïté : fabricant nommé ou identifiant d'équipement."""
     fams = []
     if equipment_id:
         fam = EQUIPMENT_FAMILY.get(equipment_id.split("-")[0].upper())
@@ -126,9 +126,13 @@ def route_families(text: str, equipment_id: str | None = None) -> list[str]:
     for name, fam in MANUFACTURER_FAMILY.items():       # fabricant nommé : prioritaire
         if name in low and fam not in fams:
             fams.append(fam)
-    if fams:
-        return fams
-    return [fam for fam, pat in FAMILY_PATTERNS.items() if pat.search(text or "")]
+    return fams
+
+
+def route_families(text: str, equipment_id: str | None = None) -> list[str]:
+    """Familles explicites, sinon familles suggérées par le vocabulaire (indice, pas un filtre : « vis » ou
+    « roue » existent dans les trois manuels)."""
+    return explicit_families(text, equipment_id) or [fam for fam, pat in FAMILY_PATTERNS.items() if pat.search(text or "")]
 
 
 def documents_for(families: list[str] | None) -> list[dict]:
@@ -148,94 +152,27 @@ def _store():
     return get_store("pgvector")
 
 
-def ensure_fulltext_index() -> None:
-    """Index GIN plein texte (additif, idempotent)."""
-    global _fts_ready
-    if _fts_ready:
-        return
-    with _fts_lock:
-        if _fts_ready:
-            return
-        from psycopg import sql
-
-        store = _store()
-        store._run(lambda c: c.execute(sql.SQL(
-            "CREATE INDEX IF NOT EXISTS {idx} ON {t} USING gin (to_tsvector('english', coalesce(contenu, '')))"
-        ).format(idx=sql.Identifier(f"{COLLECTION_NAME}_fts"), t=sql.Identifier(COLLECTION_NAME))))
-        _fts_ready = True
-
-
-def _tsquery_terms(text: str) -> str:
+def _query_terms(text: str) -> list[str]:
     words = [w.lower() for w in re.findall(r"[A-Za-z][A-Za-z0-9]{2,}", _strip_accents(text or ""))]
     words = [w for w in dict.fromkeys(words) if w not in FR_STOPWORDS and w not in LEXICAL_NOISE][:24]
-    return " | ".join(words)
-
-
-@lru_cache(maxsize=2048)
-def _term_df(term: str, corpus_key: str) -> tuple[int, int]:
-    """(nb de fragments contenant le terme, nb total) dans les documents ciblés."""
-    from psycopg import sql
-
-    ids = corpus_key.split("|")
-    stmt = sql.SQL("""
-        SELECT count(*) FILTER (WHERE to_tsvector('english', coalesce(contenu,'')) @@ to_tsquery('english', %s)),
-               count(*)
-        FROM {t} WHERE metadata->>'corpus_document_id' = ANY(%s)
-    """).format(t=sql.Identifier(COLLECTION_NAME))
-    df, n = _store()._run(lambda c: c.execute(stmt, (term, ids)).fetchone())
-    return int(df), int(n)
-
-
-# Variantes que le stemmer « english » de PostgreSQL ne rapproche pas : « maintenance » -> 'mainten',
-# « maintain(ing) » -> 'maintain'. Sans cela, « 14. Maintaining the pump » (Grundfos p. 23) ne répond
-# pas à une question sur la « maintenance ».
-STEM_VARIANTS = {"maintenance": "maintain", "maintain": "maintenance", "maintaining": "maintenance"}
-
-
-def _expand_term(term: str) -> str:
-    alt = STEM_VARIANTS.get(term.lower())
-    return f"({term}|{alt})" if alt else term
+    return words
 
 
 def lexical_search(query_en: str, corpus_ids: list[str], k: int = 30,
                    types: list[str] | None = None) -> list[dict]:
-    """Plein texte PostgreSQL pondéré par IDF (les termes rares pèsent davantage)."""
-    import math
+    """Plein texte pondéré par IDF sur les fragments (texte, tableaux, descriptions de figures)."""
+    from src.retrieval import lexical
 
-    terms = [_expand_term(w) for w in _tsquery_terms(query_en).split(" | ") if w]
-    if not terms or not corpus_ids:
-        return []
-    from psycopg import sql
+    terms = _query_terms(query_en)
+    return lexical.search_fragments(terms, corpus_ids, types or TEXT_TYPES, k) if terms and corpus_ids else []
 
-    ensure_fulltext_index()
-    key = "|".join(sorted(corpus_ids))
-    weighted = []
-    for term in terms:
-        try:
-            df, n = _term_df(term, key)
-        except Exception:
-            continue
-        if df == 0:
-            continue
-        weighted.append((term, math.log(1 + n / df)))
-    if not weighted:
-        return []
-    weighted.sort(key=lambda tw: -tw[1])
-    weighted = weighted[:10]
-    score = sql.SQL(" + ").join(
-        sql.SQL("(CASE WHEN tsv @@ to_tsquery('english', {t}) THEN {w} ELSE 0 END)").format(
-            t=sql.Literal(term), w=sql.Literal(round(w, 4))) for term, w in weighted)
-    stmt = sql.SQL("""
-        SELECT id, contenu, metadata, ({score}) AS rank FROM (
-            SELECT id, contenu, metadata, to_tsvector('english', coalesce(contenu,'')) AS tsv
-            FROM {t}
-            WHERE to_tsvector('english', coalesce(contenu,'')) @@ to_tsquery('english', %s)
-              AND metadata->>'corpus_document_id' = ANY(%s) AND type = ANY(%s)
-        ) s ORDER BY rank DESC, length(contenu) DESC LIMIT %s
-    """).format(score=score, t=sql.Identifier(COLLECTION_NAME))
-    rows = _store()._run(lambda c: c.execute(
-        stmt, (" | ".join(t for t, _ in weighted), corpus_ids, types or TEXT_TYPES, k)).fetchall())
-    return [{"id": r[0], "document": r[1], "metadata": r[2], "similarity": float(r[3])} for r in rows]
+
+def passage_search(query_en: str, corpus_ids: list[str], k: int = 30) -> list[dict]:
+    """BM25 sur les passages de page (~110 mots)."""
+    from src.retrieval import lexical
+
+    terms = _query_terms(query_en)
+    return lexical.search_passages(terms, corpus_ids, k) if terms and corpus_ids else []
 
 
 def dense_search(query_en: str, corpus_ids: list[str], k: int = 30,
@@ -260,10 +197,11 @@ def _page_text(source_path: str) -> str:
 def page_context(meta: dict, fragment: str, window: int = 900) -> str:
     """Passage élargi autour du fragment, lu dans le fichier texte de la page."""
     fragment = (fragment or "").strip()
-    if meta.get("type") != "texte":
+    page, _ = checked_page(meta)
+    if meta.get("type") != "texte" or not page:
         return fragment
-    stem = Path(meta.get("pdf", "")).stem
-    page_file = meta.get("source") or f"data/processed/{stem}/pages/page_{int(meta.get('page', 0)):03d}.txt"
+    stem = Path(meta.get("pdf") or "").stem
+    page_file = meta.get("source") or f"data/processed/{stem}/pages/page_{page:03d}.txt"
     text = _page_text(page_file)
     if not text:
         return fragment
@@ -286,11 +224,35 @@ class SearchResult:
     image_hits: list[dict] = field(default_factory=list)
     query_en: str = ""
     documents: list[str] = field(default_factory=list)
+    reranker: str = "none"                       # reranker réellement appliqué
+
+
+@lru_cache(maxsize=1)
+def _printed_labels() -> dict[str, list[str]]:
+    """Numéros IMPRIMÉS des pages quand ils diffèrent de la page du PDF (manuel SKF : p. 79 du PDF = « 75 »)."""
+    return json.loads(Path(__file__).with_name("page_labels.json").read_text(encoding="utf-8"))
+
+
+def checked_page(meta: dict) -> tuple[int | None, str | None]:
+    """(page physique, numéro imprimé si différent). None si la page est absente ou hors du document :
+    elle est alors annoncée comme non établie, jamais devinée."""
+    doc_id = meta.get("corpus_document_id")
+    count = next((d.get("page_count") for d in load_active_documents() if d["document_id"] == doc_id), None)
+    try:
+        page = int(meta.get("page"))
+    except (TypeError, ValueError):
+        return None, None
+    if page < 1 or (count and page > count):
+        return None, None
+    labels = _printed_labels().get(doc_id, [])
+    label = labels[page - 1] if page <= len(labels) else None
+    return page, label if label and label != str(page) else None
 
 
 def _to_source(row: dict, score: float) -> dict:
     meta = row["metadata"] if isinstance(row["metadata"], dict) else json.loads(row["metadata"])
     typ = meta.get("type", "texte")
+    page, label = checked_page(meta)
     return {
         "chunk_id": row["id"],
         "doc_id": meta.get("corpus_document_id") or meta.get("document_id"),
@@ -298,8 +260,8 @@ def _to_source(row: dict, score: float) -> dict:
         "title": meta.get("title") or meta.get("pdf"),
         "manufacturer": meta.get("manufacturer"),
         "version": meta.get("version"),
-        "page": int(meta.get("page") or 0),
-        "page_label": meta.get("page_label"),
+        "page": page,
+        "page_label": label,
         "type": typ if typ in TEXT_TYPES else "texte",
         "excerpt": (row.get("document") or "").strip(),
         "text": page_context(meta, row.get("document") or ""),
@@ -311,48 +273,83 @@ def _to_source(row: dict, score: float) -> dict:
     }
 
 
-def rrf_fuse(*ranked_lists: list[dict], key: str = "id", k: int = RRF_K) -> list[tuple[dict, float]]:
-    scores: dict[str, float] = {}
-    items: dict[str, dict] = {}
-    for lst in ranked_lists:
-        for rank, item in enumerate(lst, start=1):
-            kid = item[key]
-            scores[kid] = scores.get(kid, 0.0) + 1.0 / (k + rank)
-            items.setdefault(kid, item)
-    return sorted(((items[i], s) for i, s in scores.items()), key=lambda t: -t[1])
+def _page_key(row: dict) -> tuple:
+    page, _ = checked_page(row["metadata"])
+    return (row["metadata"].get("corpus_document_id"), page if page else row["id"])
 
 
-def _group_by_page(fused: list[tuple[dict, float]], k: int) -> list[dict]:
-    """Un résultat par page (tableaux à part) : citations non redondantes.
+def fuse_pages(weighted_lists: list[tuple[list[dict], float]], boosted: set[str] = frozenset(),
+               k: int = RRF_K) -> list[tuple[list[dict], float]]:
+    """Reciprocal Rank Fusion au niveau de la PAGE : [(lignes de la page, la plus utile d'abord), score].
 
-    La description d'une figure est fusionnée avec le texte de sa page : une page ne doit pas
-    occuper deux places du top-k (texte + description), au détriment d'autres pages pertinentes.
+    PGVector, les passages BM25 et Qdrant n'ont pas les mêmes identifiants de fragments : fusionner par
+    fragment n'additionnait jamais leurs scores, alors qu'ils désignent la même page.
     """
-    out, seen = [], {}
-    for row, score in fused:
-        src = _to_source(row, score)
-        key = (src["doc_id"], src["page"], "tableau" if src["type"] == "tableau" else "page")
-        if key in seen:
-            prev = seen[key]
-            if prev["type"] == "description_image" and src["type"] == "texte":
-                # le texte de la page devient la base ; la description reste jointe
-                desc = prev["excerpt"]
-                prev.update({k: src[k] for k in ("chunk_id", "type", "excerpt", "text")})
-                if desc and desc[:40] not in prev["text"]:
-                    prev["text"] += "\n…\n[Figure] " + desc
+    score: dict[tuple, float] = {}
+    rows: dict[tuple, list[tuple[float, dict]]] = {}
+    for lst, weight in weighted_lists:
+        rank: dict[tuple, int] = {}
+        for row in lst:
+            key = _page_key(row)
+            first = key not in rank
+            r = rank.setdefault(key, len(rank) + 1)
+            if first:
+                score[key] = score.get(key, 0.0) + weight / (k + r)
+            rows.setdefault(key, []).append((weight / (k + r) if first else 0.0, row))
+    for key in score:
+        if key[0] in boosted:
+            score[key] *= 1 + FAMILY_BOOST
+    return [([row for _, row in sorted(rows[key], key=lambda t: -t[0])], s)
+            for key, s in sorted(score.items(), key=lambda t: -t[1])]
+
+
+def _page_sources(fused: list[tuple[list[dict], float]], k: int, max_tables: int | None = 2) -> list[dict]:
+    """Une source par page : meilleur passage en base, puis tableau / figure / extrait de la même page."""
+    out = []
+    for rows, score in fused:
+        src = _to_source(rows[0], score)
+        if src["type"] == "tableau" and max_tables is not None \
+                and sum(s["type"] == "tableau" for s in out) >= max_tables:
+            text_row = next((r for r in rows if r["metadata"].get("type") == "texte"), None)
+            if text_row is None:
+                continue                                   # gros tableaux SKF : 2 au maximum
+            src = _to_source(text_row, score)
+        src["content_types"] = [src["type"]]
+        for row in rows:
+            typ, extra = row["metadata"].get("type", "texte"), (row.get("document") or "").strip()
+            if row["id"] == src["chunk_id"] or not extra or (typ == "texte" and extra[:40] in src["text"]):
                 continue
-            if src["type"] == "description_image" and not prev.get("figure_id"):
-                prev["figure_id"], prev["image"] = src["figure_id"], prev.get("image") or src["image"]
-            if src["excerpt"] and src["excerpt"][:40] not in prev["text"] and len(prev["text"]) < 1800:
-                prev["text"] += "\n…\n" + src["excerpt"]
-            continue
-        if src["type"] == "tableau" and sum(s["type"] == "tableau" for s in out) >= 2:
-            continue                       # gros tableaux SKF : 2 au maximum
-        seen[key] = src
+            if typ == "description_image" and not src["figure_id"]:
+                src["figure_id"], src["image"] = row["metadata"].get("image"), src["image"] or row["metadata"].get("image")
+            if typ == "tableau" and not src["image"]:
+                src["image"] = row["metadata"].get("image")
+            if typ not in src["content_types"]:
+                src["content_types"].append(typ)
+            if len(src["text"]) < CONTEXT_CHARS:
+                tag = {"tableau": "[Tableau] ", "description_image": "[Figure] "}.get(typ, "")
+                src["text"] += "\n…\n" + tag + extra
         out.append(src)
         if len(out) >= k:
             break
     return out
+
+
+def _keep_best_section(sources: list[dict], fused, query_en: str, corpus_ids: list[str], k: int) -> list[dict]:
+    """Garantir la DERNIÈRE place à la section dont le titre répond à la question, si elle manque.
+
+    Un passage du milieu de la section « 14. Maintaining the pump » ne contient pas son titre : le reranker
+    l'écarte. Le classement des autres pages n'est pas modifié.
+    """
+    from src.retrieval import lexical
+
+    section = lexical.best_section(_query_terms(query_en), corpus_ids)
+    if section is None or any((s["doc_id"], s["page"]) == section[:2] for s in sources):
+        return sources
+    hit = next((f for f in fused if _page_key(f[0][0]) == section[:2]), None)
+    extra = _page_sources([hit], 1) if hit else []
+    if extra:
+        extra[0]["section"] = section[2]
+    return (sources[:k - 1] + extra) if extra else sources
 
 
 def translate_query(question: str, use_llm: bool = False, llm=None) -> str:
@@ -368,9 +365,13 @@ def translate_query(question: str, use_llm: bool = False, llm=None) -> str:
         return base
 
 
-RERANK_POOL = 20
+# Réglages choisis sur VAL (89 questions) et un échantillon TRAIN (160), jamais sur TEST : reports/RETRIEVAL_V2.md
+WEIGHTS = {"bge": 3.0, "passages": 1.0, "fragments": 0.5, "clip": 0.25}
+FAMILY_BOOST = 0.1                                       # famille suggérée par le vocabulaire : léger bonus
+CONTEXT_CHARS = 1500
+RERANK_POOL = {"multi": 10, "base": 20, "adapted": 20}
+RERANK = os.getenv("RAG_RERANK", "multi")                # multi | none | base | adapted
 HYBRID_QDRANT = os.getenv("HYBRID_QDRANT", "auto")      # auto | on | off
-QDRANT_WEIGHT = int(os.getenv("QDRANT_WEIGHT", "2"))     # poids RRF BGE-M3 (réglé sur VAL : 2 garde la démo Grundfos p. 23)
 QDRANT_QUERY = os.getenv("QDRANT_QUERY", "original")     # original (BGE-M3 multilingue) | en (requête traduite)
 _qdrant_state: dict = {}
 
@@ -392,57 +393,96 @@ def _qdrant_enabled() -> bool:
     return _qdrant_state["ok"]
 
 
-def search(query: str | None, role: str, *, image_path=None, k: int = 6, rerank: str = "none",
-           equipment_id: str | None = None, candidates: int = 40, use_images: bool = False,
+def search(query: str | None, role: str, *, image_path=None, k: int = 6, rerank: str | None = None,
+           equipment_id: str | None = None, candidates: int = 60, use_images: bool = False,
            query_en: str | None = None, families: list[str] | None = None,
            types: list[str] | None = None) -> SearchResult:
     """Recherche hybride filtrée par le corpus actif et le rôle (refus par défaut)."""
     timings: dict[str, float] = {}
     if role not in ROLES or not query:
         return SearchResult(sources=[])
+    rerank = rerank or RERANK
     t0 = time.perf_counter()
     query_en = query_en or glossary_translate(query) or query
-    families = families if families is not None else route_families(query, equipment_id)
-    docs = documents_for(families)
+    # Fabricant nommé, équipement ou choix de l'appelant : filtre strict. Simple vocabulaire : bonus.
+    strict = families if families is not None else explicit_families(query, equipment_id)
+    docs = documents_for(strict)
     corpus_ids = [d["document_id"] for d in docs]
-    t = time.perf_counter()
-    dense = dense_search(query_en, corpus_ids, candidates, types)
-    timings["dense_ms"] = round((time.perf_counter() - t) * 1000)
-    t = time.perf_counter()
-    lexical = lexical_search(query_en, corpus_ids, candidates, types)
-    timings["lexical_ms"] = round((time.perf_counter() - t) * 1000)
-    lists = [lexical, lexical, dense]   # plein texte plus précis que CLIP sur des fragments : poids double
-    if _qdrant_enabled():
-        t = time.perf_counter()
-        try:
-            from src.vectorstore import qdrant_bge
+    hinted = set() if strict else {d["document_id"] for d in documents_for(route_families(query))}
+    boosted = hinted if len(hinted) < len(docs) else set()
 
-            bge_query = query if QDRANT_QUERY == "original" else query_en   # BGE-M3 est multilingue
-            lists += [qdrant_bge.search(bge_query, corpus_ids, candidates)] * QDRANT_WEIGHT
-            timings["qdrant_bge_m3_ms"] = round((time.perf_counter() - t) * 1000)
-        except Exception as exc:          # Qdrant/BGE-M3 indisponible : fusion sans cette liste
-            timings["qdrant_failed"] = 1
-            logging.getLogger(__name__).warning("Qdrant/BGE-M3 indisponible : %s", exc)
-    fused = rrf_fuse(*lists)
-    if rerank in ("base", "adapted"):
-        # Reranking cross-encoder (initial ou adapté aux manuels) sur 20 pages candidates, requête anglaise
-        pool = _group_by_page(fused, max(k, RERANK_POOL))
+    def timed(name, fn, *args):
+        t = time.perf_counter()
+        out = fn(*args)
+        timings[name] = round((time.perf_counter() - t) * 1000)
+        return out
+
+    lists = [(timed("dense_ms", dense_search, query_en, corpus_ids, candidates, types), WEIGHTS["clip"]),
+             (timed("lexical_ms", lexical_search, query_en, corpus_ids, candidates, types), WEIGHTS["fragments"])]
+    if types is None or "texte" in types:                # les passages de page sont du texte
+        lists.append((timed("passages_ms", passage_search, query_en, corpus_ids, candidates), WEIGHTS["passages"]))
+        if _qdrant_enabled():
+            try:
+                from src.vectorstore import qdrant_bge
+
+                bge_query = query if QDRANT_QUERY == "original" else query_en   # BGE-M3 est multilingue
+                lists.append((timed("qdrant_bge_m3_ms", qdrant_bge.search, bge_query, corpus_ids, candidates),
+                              WEIGHTS["bge"]))
+            except Exception as exc:      # Qdrant/BGE-M3 indisponible : fusion sans cette liste
+                timings["qdrant_failed"] = 1
+                logging.getLogger(__name__).warning("Qdrant/BGE-M3 indisponible : %s", exc)
+    lists.sort(key=lambda t: -t[1])
+    fused = fuse_pages(lists, boosted)
+    max_tables = 2 if types is None else None
+    if rerank in RERANK_POOL:
+        pool = _page_sources(fused, max(k, RERANK_POOL[rerank]), max_tables)
         t = time.perf_counter()
         try:
             from src.reranking.reranker import rerank as cross_rerank
 
-            sources = cross_rerank(query_en, pool, kind=rerank, text_key="text")[:k]
+            # « multi » lit la question d'origine et le passage exact ; base/adapted sont anglophones
+            sources = (cross_rerank(query, pool, kind=rerank, text_key="excerpt") if rerank == "multi"
+                       else cross_rerank(query_en, pool, kind=rerank, text_key="text"))[:k]
             timings["rerank_ms"] = round((time.perf_counter() - t) * 1000)
         except Exception as exc:          # modèle absent : ordre de fusion conservé, signalé
             sources = pool[:k]
             timings["rerank_failed"] = 1
             logging.getLogger(__name__).warning("reranking indisponible : %s", exc)
     else:
-        sources = _group_by_page(fused, k)
-    img_hits = image_search(role, query=query_en, k=3, families=families) if use_images else []
+        sources = _page_sources(fused, k, max_tables)
+    if types is None:
+        sources = _keep_best_section(sources, fused, query_en, corpus_ids, k)
+    img_hits = image_search(role, query=query_en, k=3, families=strict) if use_images else []
     timings["total_ms"] = round((time.perf_counter() - t0) * 1000)
     return SearchResult(sources=sources, timings_ms=timings, image_hits=img_hits, query_en=query_en,
-                        documents=[d["manufacturer"] for d in docs])
+                        documents=[d["manufacturer"] for d in docs],
+                        reranker=rerank if "rerank_ms" in timings else "none")
+
+
+def _encode_photo(emb, path) -> list[float]:
+    """Photo complétée en carré blanc : CLIP rogne le centre et perdrait les bords d'une photo allongée.
+
+    Mesuré sur 58 figures altérées, hors scénarios : bonne page 33 -> 37, bon manuel 55 -> 56.
+    """
+    from PIL import Image
+
+    with Image.open(path) as im:
+        im = im.convert("RGB")
+    side = max(im.size)
+    square = Image.new("RGB", (side, side), "white")
+    square.paste(im, ((side - im.width) // 2, (side - im.height) // 2))
+    return emb.encode_image(square)
+
+
+def warm_up() -> None:
+    """Charger modèles et index en arrière-plan : la première question n'attend pas (~60 s à froid)."""
+    def load():
+        try:
+            search("maintenance", "lecteur", k=1)
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Préchargement incomplet : %s", exc.__class__.__name__)
+
+    threading.Thread(target=load, name="retrieval-warm-up", daemon=True).start()
 
 
 def image_search(role: str, query: str | None = None, image_path=None, k: int = 5,
@@ -458,7 +498,7 @@ def image_search(role: str, query: str | None = None, image_path=None, k: int = 
     emb = get_embedder()
     if image_path is not None:
         p = existing_project_file(image_path) if isinstance(image_path, str) else image_path
-        vec = emb.encode_image(p or image_path)
+        vec = _encode_photo(emb, p or image_path)
     else:
         vec = emb.encode_text(query)
     rows = _store().query(vec, k=k * 3, types=["image", "description_image"], corpus_document_ids=corpus_ids)

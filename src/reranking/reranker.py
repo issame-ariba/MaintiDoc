@@ -5,7 +5,10 @@ Reranker multilingue (Étape 2 — L2.4 « reranker adapté et versionné »).
               Le corpus est en anglais et le reranker reçoit la requête traduite en anglais
               (glossaire + réécriture Qwen3). Le modèle multilingue
               cross-encoder/mmarco-mMiniLMv2-L12-H384-v1 est utilisable via RERANKER_BASE_MODEL
-              (non retenu ici : téléchargement de 470 Mo impossible sur la connexion disponible).
+
+    multi   : cross-encoder/mmarco-mMiniLMv2-L12-H384-v1 (multilingue, 470 Mo) : lit la question
+              française et le passage anglais sans traduction. Réglage par défaut (RAG_RERANK=multi) :
+              gain mesuré dans reports/RETRIEVAL_V2.md. Sans le modèle, l'ordre de fusion est conservé.
     adapté  : même modèle affiné sur le jeu d'adaptation MaintiDoc
               (src/reranking/train.py), sauvegardé dans
               data/reranking/models/maintidoc-reranker-v<N>/ avec un manifeste
@@ -24,6 +27,7 @@ from pathlib import Path
 
 from src.config import PROJECT_ROOT
 
+MULTI_MODEL_NAME = os.getenv("RERANKER_MULTI_MODEL", "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1")
 BASE_MODEL_NAME = os.getenv("RERANKER_BASE_MODEL", "cross-encoder/ms-marco-MiniLM-L-12-v2")
 MODEL_DIR = PROJECT_ROOT / "data" / "reranking" / "models"
 MAX_LENGTH = 384
@@ -56,6 +60,8 @@ def get_reranker(kind: str = "adapted"):
         if path is None:
             raise FileNotFoundError("Aucun reranker adapté : lancer python -m src.reranking.train")
         return CrossEncoder(str(path), device="cpu", max_length=MAX_LENGTH)
+    if kind == "multi":
+        return CrossEncoder(MULTI_MODEL_NAME, device="cpu", max_length=MAX_LENGTH)
     return CrossEncoder(BASE_MODEL_NAME, device="cpu", max_length=MAX_LENGTH)
 
 

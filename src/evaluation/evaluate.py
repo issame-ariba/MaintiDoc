@@ -103,7 +103,7 @@ def run_retrieval(s: Scenario, env: EvalEnv) -> dict:
     from src.reranking.metrics import mrr_at_k, recall_at_k
     from src.retrieval.hybrid import search
 
-    rerank = os.getenv("RAG_RERANK", "none")
+    from src.retrieval.hybrid import RERANK as rerank
     res = search(s.question, "technicien", k=10, rerank=rerank)
     ranked = list(dict.fromkeys(f"{x['doc_id']}#p{x['page']}" for x in res.sources))
     rel = {f"{s.expected_doc_id}#p{p}" for p in s.expected_pages}
