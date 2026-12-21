@@ -83,17 +83,24 @@ def page_passages() -> list[dict]:
     return out
 
 
+def passage_metadata(p: dict) -> dict:
+    d = p["doc"]
+    return {"corpus_document_id": d["document_id"], "pdf": d["filename"], "title": d.get("title"),
+            "manufacturer": d["manufacturer"], "version": d.get("version"),
+            "equipment_family": d.get("equipment_family"), "page": p["page"], "window": p["window"], "type": "texte"}
+
+
 def _point_id(doc_id: str, page: int, window: int) -> str:
     return str(uuid.UUID(hashlib.md5(f"{doc_id}:{page}:{window}".encode()).hexdigest()))
 
 
-def index(batch: int = 32, progress=print) -> dict:
+def index(batch: int = 32, progress=print, items: list[dict] | None = None) -> dict:
     from qdrant_client.models import Distance, PointStruct, VectorParams
 
     qc = client()
     if not qc.collection_exists(COLLECTION):
         qc.create_collection(COLLECTION, vectors_config=VectorParams(size=DIM, distance=Distance.COSINE))
-    items = page_passages()
+    items = page_passages() if items is None else items
     progress(f"{len(items)} passages à indexer dans Qdrant ({COLLECTION}) avec {BGE_MODEL}")
     t0 = time.perf_counter()
     for start in range(0, len(items), batch):
@@ -101,15 +108,22 @@ def index(batch: int = 32, progress=print) -> dict:
         vecs = embed([c["text"] for c in chunk])
         qc.upsert(COLLECTION, points=[PointStruct(
             id=_point_id(c["doc"]["document_id"], c["page"], c["window"]), vector=v,
-            payload={"corpus_document_id": c["doc"]["document_id"], "pdf": c["doc"]["filename"],
-                     "title": c["doc"].get("title"), "manufacturer": c["doc"]["manufacturer"],
-                     "version": c["doc"].get("version"), "equipment_family": c["doc"].get("equipment_family"),
-                     "page": c["page"], "window": c["window"], "type": "texte", "text": c["text"],
-                     "embedding_model": BGE_MODEL})
+            payload={**passage_metadata(c), "text": c["text"], "embedding_model": BGE_MODEL})
             for c, v in zip(chunk, vecs)])
         if (start // batch) % 20 == 0:
             progress(f"  {start + len(chunk)}/{len(items)} — {time.perf_counter() - t0:.0f} s")
     return stats()
+
+
+def reindex_pages(doc: dict, pages: list[int]) -> dict:
+    """Remplacer les passages de quelques pages (texte de page corrigé), sans toucher au reste."""
+    from qdrant_client.models import FieldCondition, Filter, FilterSelector, MatchAny, MatchValue
+
+    client().delete(COLLECTION, wait=True, points_selector=FilterSelector(filter=Filter(must=[
+        FieldCondition(key="corpus_document_id", match=MatchValue(value=doc["document_id"])),
+        FieldCondition(key="page", match=MatchAny(any=pages))])))
+    items = [p for p in page_passages() if p["doc"]["document_id"] == doc["document_id"] and p["page"] in pages]
+    return index(items=items, progress=lambda *_: None)
 
 
 def stats() -> dict:
