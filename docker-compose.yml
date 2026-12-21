@@ -26,9 +26,8 @@ x-app-env: &app-env
   COLLECTION_NAME: ${COLLECTION_NAME:-maintidoc_clip_vit_b32}
   QDRANT_URL: http://qdrant:6333
   HYBRID_QDRANT: ${HYBRID_QDRANT:-auto}
-  QDRANT_WEIGHT: ${QDRANT_WEIGHT:-2}
   QDRANT_QUERY: ${QDRANT_QUERY:-original}
-  RAG_RERANK: ${RAG_RERANK:-none}
+  RAG_RERANK: ${RAG_RERANK:-multi}
   BOT_SERVICE_TOKEN: ${BOT_SERVICE_TOKEN:-}
   MCP_URL: http://mcp:23000/mcp
   MCP_TRANSPORT: http
@@ -74,6 +73,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
 
   api:
     image: maintidoc-app:latest
@@ -83,6 +84,9 @@ services:
     environment:
       <<: *app-env
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:-}
+      N8N_WEBHOOK_URL: ${N8N_WEBHOOK_URL:-}
+      N8N_WEBHOOK_SECRET: ${N8N_WEBHOOK_SECRET:-}
+      N8N_ACTOR_EMAIL: ${N8N_ACTOR_EMAIL:-}
     ports:
       - "${API_PORT:-8002}:8000"
     volumes:
@@ -114,7 +118,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
-  # --- Services hérités, non utilisés par le code actuel (profil « legacy ») ---
+  # Passages BGE-M3 (liste principale de la recherche hybride)
   qdrant:
     image: qdrant/qdrant:latest
     container_name: maintidoc-qdrant
@@ -124,6 +128,41 @@ services:
     volumes:
       - maintidoc_qdrant:/qdrant/storage
 
+  # Bot Telegram : docker compose --profile bot up -d bot   (docs/TELEGRAM.md)
+  bot:
+    image: maintidoc-app:latest
+    container_name: maintidoc-bot
+    restart: unless-stopped
+    profiles: ["bot"]
+    command: python -m src.bot.telegram_bot
+    environment:
+      API_URL: http://api:8000
+      BOT_SERVICE_TOKEN: ${BOT_SERVICE_TOKEN:-}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      PYTHONUNBUFFERED: "1"
+    depends_on:
+      - api
+
+  # Automatisation : docker compose --profile n8n up -d n8n   (docs/N8N.md)
+  n8n:
+    image: n8nio/n8n:3.6.8
+    container_name: maintidoc-n8n
+    restart: unless-stopped
+    profiles: ["n8n"]
+    environment:
+      N8N_WEBHOOK_SECRET: ${N8N_WEBHOOK_SECRET:-}
+      SUPERVISION_TOKEN: ${SUPERVISION_TOKEN:-}
+      MAINTIDOC_API_URL: http://api:8000
+      NODE_FUNCTION_ALLOW_BUILTIN: crypto        # signature HMAC dans les nœuds Code
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"      # lecture du secret depuis l'environnement, jamais dans le workflow
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      GENERIC_TIMEZONE: Europe/Paris
+    ports:
+      - "127.0.0.1:${N8N_PORT:-5678}:5678"       # interface accessible depuis cette machine seulement
+    volumes:
+      - maintidoc_n8n:/home/node/.n8n
+
+  # --- Services hérités, non utilisés par le code actuel (profil « legacy ») ---
   minio:
     image: minio/minio:latest
     container_name: maintidoc-minio
@@ -164,6 +203,7 @@ volumes:
   maintidoc_pgdata:
   maintidoc_qdrant:
   maintidoc_minio:
+  maintidoc_n8n:
   maintidoc_data:
   maintidoc_ollama:
   maintidoc_mlflow:

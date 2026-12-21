@@ -27,23 +27,32 @@ Commandes :
 Variables : TELEGRAM_BOT_TOKEN (Telegram), BOT_SERVICE_TOKEN (secret partagé avec
 l'API, >= 24 caractères), API_URL (défaut http://127.0.0.1:8002).
 
-Lancement : python -m src.bot.telegram_bot
+Lancement   : python -m src.bot.telegram_bot
+Mode test   : python -m src.bot.telegram_bot --console [--user <identifiant>]
+              mêmes commandes, même API et mêmes droits, saisies au clavier ; ni jeton Telegram ni réseau
+              Telegram. « /photo <fichier> [question] » remplace l'envoi d'une photo.
 """
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import logging
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import httpx
+
+import src.config  # noqa: F401  (charge .env)
 
 logger = logging.getLogger("maintidoc.bot")
 
 API_URL = os.getenv("API_URL", "http://127.0.0.1:8002")
 OPEN = ("brouillon", "en_attente_validation")
 MAX_MSG = 3900                                   # limite Telegram : 4096 caractères
+MAX_PHOTO = 10 * 1024 * 1024
+CONSOLE_USER = 1
 
 
 class ApiError(RuntimeError):
@@ -66,8 +75,14 @@ class ApiClient:
 
     async def call(self, tg_user: int, method: str, path: str, **kw) -> dict:
         headers = {"X-Bot-Token": self.service_token, "X-Telegram-User-Id": str(tg_user)}
-        async with self._client() as c:
-            r = await c.request(method, path, headers=headers, **kw)
+        try:
+            async with self._client() as c:
+                r = await c.request(method, path, headers=headers, **kw)
+        except httpx.TimeoutException:
+            raise ApiError(504, "l'API n'a pas répondu à temps, réessayez.") from None
+        except httpx.HTTPError as exc:
+            logger.warning("API injoignable : %s", exc.__class__.__name__)
+            raise ApiError(503, "l'API MaintiDoc est injoignable.") from None
         if r.status_code >= 400:
             try:
                 detail = r.json().get("detail")
@@ -78,7 +93,8 @@ class ApiClient:
 
 
 def _sources(ticket: dict) -> str:
-    return ", ".join(f"{s.get('manufacturer') or s.get('document')} p.{s.get('page')}"
+    return ", ".join(f"{s.get('manufacturer') or s.get('document')} "
+                     + (f"p.{s['page']}" if s.get("page") else "page non établie")
                      for s in ticket.get("sources", [])) or "—"
 
 
@@ -273,6 +289,8 @@ def build_dispatcher(bot_logic: MaintiDocBot):
     from aiogram.types import Message
 
     router = Router()
+    # Dans un groupe, tickets et historiques seraient lisibles par tous : conversations privées uniquement.
+    router.message.filter(F.chat.type == "private")
 
     def _cmd(name, fn):
         @router.message(Command(name))
@@ -303,6 +321,9 @@ def build_dispatcher(bot_logic: MaintiDocBot):
     @router.message(F.photo)
     async def photo(message: Message):
         caption = (message.caption or "").removeprefix("/analyze").strip()
+        if (message.photo[-1].file_size or 0) > MAX_PHOTO:
+            await message.answer("⛔ Photo trop volumineuse (10 Mo maximum).")
+            return
         file = await message.bot.download(message.photo[-1])
         await message.answer("🔎 Analyse de la photo (Qwen2.5-VL + recherche documentaire)…")
         await message.answer(await bot_logic.analyze(message.from_user.id, file.read(), "photo.jpg", caption))
@@ -311,21 +332,79 @@ def build_dispatcher(bot_logic: MaintiDocBot):
     async def analyze_without_photo(message: Message):
         await message.answer("Envoyez la photo avec la légende /analyze <question facultative>.")
 
+    @router.message()
+    async def unknown(message: Message):
+        await message.answer("Commande inconnue. Posez une question avec /ask, ou tapez /start pour l'aide.")
+
+    @router.error()
+    async def on_error(event):
+        # Ni le contenu du message ni l'exception complète dans la réponse ; la trace reste dans le journal.
+        logger.error("Erreur du bot : %s", event.exception.__class__.__name__, exc_info=event.exception)
+        message = event.update.message
+        if message:
+            await message.answer("⚠️ Erreur interne. Réessayez ; si elle persiste, prévenez l'administrateur.")
+        return True
+
     dp = Dispatcher()
     dp.include_router(router)
     return dp
 
 
-async def main() -> None:
-    from aiogram import Bot
+# ---------------------------------------------------------------------- mode test (sans Telegram)
+async def console_reply(logic: MaintiDocBot, user: int, line: str) -> str:
+    """Réponse du bot à une ligne saisie : même logique et même API que Telegram."""
+    name, _, args = line.strip().partition(" ")
+    name = name.removeprefix("/").lower()
+    if name in ("photo", "analyze"):
+        path, _, question = args.partition(" ")
+        file = Path(path)
+        if not path or not file.is_file():
+            return "Usage : /photo <fichier image> [question]"
+        if file.stat().st_size > MAX_PHOTO:
+            return "⛔ Photo trop volumineuse (10 Mo maximum)."
+        return await logic.analyze(user, file.read_bytes(), file.name, question)
+    if name in ("tickets", "cancel", "unlink"):
+        return await getattr(logic, name)(user)
+    if name in ("start", "ask", "history", "create_ticket", "submit", "approve", "refuse"):
+        return await getattr(logic, name)(user, args)
+    return "Commande inconnue. Tapez /start pour l'aide, /quit pour sortir."
 
-    token = os.getenv("TELEGRAM_BOT_TOKEN")
-    if not token:
-        raise SystemExit("TELEGRAM_BOT_TOKEN manquant (variable d'environnement).")
+
+async def console(user: int) -> None:
+    logic = MaintiDocBot()
+    print(f"MODE TEST (sans Telegram) — utilisateur simulé {user}, API {API_URL}. /start <code> pour lier un "
+          "compte, /quit pour sortir.")
+    while True:
+        try:
+            line = (await asyncio.to_thread(input, "> ")).strip()
+        except EOFError:
+            return
+        if line in ("/quit", "/exit"):
+            return
+        if line:
+            print(await console_reply(logic, user, line))
+
+
+async def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Bot Telegram MaintiDoc")
+    parser.add_argument("--console", action="store_true", help="mode test au clavier, sans jeton Telegram")
+    parser.add_argument("--user", type=int, default=CONSOLE_USER, help="identifiant Telegram simulé (mode test)")
+    args = parser.parse_args(argv)
     if len(os.getenv("BOT_SERVICE_TOKEN", "")) < 24:
         raise SystemExit("BOT_SERVICE_TOKEN manquant ou trop court (>= 24 caractères, partagé avec l'API).")
+    if args.console:
+        return await console(args.user)
+    token = os.getenv("TELEGRAM_BOT_TOKEN")
+    if not token:
+        raise SystemExit("TELEGRAM_BOT_TOKEN manquant (variable d'environnement). Sans jeton : --console.")
+    from aiogram import Bot
+
     logging.basicConfig(level=logging.INFO)
-    await build_dispatcher(MaintiDocBot()).start_polling(Bot(token))
+    bot = Bot(token)
+    try:
+        await build_dispatcher(MaintiDocBot()).start_polling(bot)
+    finally:
+        await bot.session.close()
 
 
 if __name__ == "__main__":

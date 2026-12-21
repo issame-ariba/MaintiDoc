@@ -114,3 +114,84 @@ def test_tickets_lists_open_items(bot):
     run(bot.create_ticket(TG_TECH, "PMP-101 | Échauffement palier | Température élevée"))
     assert "PMP-101 — Échauffement palier [BROUILLON]" in run(bot.tickets(TG_TECH))
     assert "⛔" in run(bot.create_ticket(TG_TECH, "CMP-205 | Hors périmètre | refusé"))
+
+
+# ---------------------------------------------------------------------- aiogram et mode test
+def _feed(logic, *, text=None, chat_type="private", user=TG_TECH, photo_size=None):
+    """Faire passer une vraie mise à jour Telegram dans le répartiteur aiogram, sans réseau : la session du Bot
+    enregistre les messages envoyés."""
+    from datetime import datetime, timezone
+
+    from aiogram import Bot
+    from aiogram.client.session.base import BaseSession
+    from aiogram.types import Chat, Message, PhotoSize, Update, User
+
+    from src.bot.telegram_bot import build_dispatcher
+
+    sent = []
+
+    class Session(BaseSession):
+        async def make_request(self, bot, method, timeout=None):
+            sent.append(method.text)
+            return Message(message_id=2, date=datetime.now(timezone.utc), chat=Chat(id=1, type="private"))
+
+        async def stream_content(self, *a, **k):
+            yield b""
+
+        async def close(self):
+            pass
+
+    photo = [PhotoSize(file_id="f", file_unique_id="u", width=9, height=9, file_size=photo_size)] if photo_size else None
+    msg = Message(message_id=1, date=datetime.now(timezone.utc), chat=Chat(id=1, type=chat_type), text=text,
+                  photo=photo, from_user=User(id=user, is_bot=False, first_name="t"))
+    fake = Bot("123456:TEST-token-non-valide", session=Session())
+    asyncio.run(build_dispatcher(logic).feed_update(fake, Update(update_id=1, message=msg)))
+    return sent
+
+
+def test_dispatcher_routes_commands_to_the_real_api(bot):
+    assert "MaintiDoc" in _feed(bot, text="/start")[0]
+    assert _feed(bot, text="/history PMP-101")[0].startswith("📋 Historique PMP-101")
+    assert "non lié" in _feed(bot, text="/tickets", user=TG_STRANGER)[0]
+    assert "Commande inconnue" in _feed(bot, text="bonjour")[0]
+
+
+def test_dispatcher_ignores_groups_and_oversized_photos(bot):
+    assert _feed(bot, text="/tickets", chat_type="group") == []
+    assert "trop volumineuse" in _feed(bot, photo_size=20 * 1024 * 1024)[0]
+
+
+def test_unexpected_error_is_reported_without_details(bot, monkeypatch):
+    async def boom(*_):
+        raise RuntimeError("secret interne")
+
+    monkeypatch.setattr(bot, "history", boom)
+    reply = _feed(bot, text="/history PMP-101")[0]
+    assert "Erreur interne" in reply and "secret" not in reply
+
+
+def test_unreachable_api_gives_a_clear_message():
+    logic = MaintiDocBot(ApiClient(base_url="http://127.0.0.1:9", service_token=SERVICE_TOKEN, timeout=3))
+    assert "injoignable" in run(logic.tickets(TG_TECH))
+
+
+def test_console_mode_uses_the_same_logic_without_a_telegram_token(bot, tmp_path):
+    from src.bot.telegram_bot import console_reply
+
+    assert run(console_reply(bot, TG_TECH, "/history PMP-101")).startswith("📋 Historique PMP-101")
+    assert "non lié" in run(console_reply(bot, TG_STRANGER, "/tickets"))
+    assert "réservée au rôle responsable" in run(console_reply(bot, TG_TECH, "/approve 1"))
+    assert "Usage : /photo" in run(console_reply(bot, TG_TECH, f"/photo {tmp_path / 'absent.jpg'}"))
+    assert "Commande inconnue" in run(console_reply(bot, TG_TECH, "bonjour"))
+
+
+def test_start_requires_tokens_from_the_environment(monkeypatch):
+    from src.bot import telegram_bot as tb
+
+    monkeypatch.setenv("BOT_SERVICE_TOKEN", "")
+    with pytest.raises(SystemExit, match="BOT_SERVICE_TOKEN"):
+        run(tb.main(["--console"]))
+    monkeypatch.setenv("BOT_SERVICE_TOKEN", SERVICE_TOKEN)
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    with pytest.raises(SystemExit, match="TELEGRAM_BOT_TOKEN"):
+        run(tb.main([]))
