@@ -25,18 +25,20 @@ flowchart LR
         WF[Workflow LangGraph<br/>interrupt = revue humaine]
         AG[Agents : ReAct LangGraph<br/>et create_agent + middlewares]
         RAG[Chaîne RAG<br/>sorties Pydantic citées]
-        HY[Recherche hybride<br/>RRF + reranking optionnel]
+        HY[Recherche hybride<br/>RRF par page + reranking multilingue]
         TK[Tickets + validation<br/>jeton d'approbation]
     end
     WF --> RAG
     AG --> RAG
     RAG --> HY
     HY --> PG[(PostgreSQL + PGVector :5433<br/>21 774 éléments CLIP)]
-    HY --> QD[(Qdrant :6333<br/>2 292 passages BGE-M3)]
+    HY --> QD[(Qdrant :6333<br/>2 256 passages BGE-M3)]
     WF --> MCPC[Client MCP]
     TK --> MCPC
     MCPC -->|Streamable HTTP + identité JWT| MCPS[Serveur MCP :8003]
     MCPS --> PG
+    TK -->|webhook signé, file d'envoi| N8N[n8n :5678, optionnel]
+    N8N -->|alerte signée = BROUILLON| API
     RAG --> OL[Ollama de l'hôte :11434<br/>qwen3:14b · qwen2.5vl:3b · bge-m3]
     HY --> OL
 ```
@@ -50,13 +52,16 @@ flowchart LR
      CLIP ViT-B-32 (512 dimensions), avec les métadonnées document, version, page et famille.
    - Qdrant `maintidoc_manuals_bge_m3` : fenêtres de 110 mots par page, encodées par BGE-M3 (1 024 dimensions).
 3. **Recherche** (`src/retrieval/hybrid.py`)
-   - Filtrage par rôle et par corpus actif, routage par fabricant.
-   - Trois listes : plein texte PostgreSQL pondéré IDF (poids 2), CLIP dense (poids 1), BGE-M3 sur la question
-     d'origine (poids 2).
-   - Fusion RRF, une source par page, reranking cross-encoder optionnel (`RAG_RERANK`).
+   - Filtrage par rôle et par corpus actif ; filtre par manuel si le fabricant ou l'équipement est nommé, bonus sinon.
+   - Quatre listes : BGE-M3 sur la question d'origine (poids 3), BM25 sur les passages de page (1), plein texte IDF sur
+     les fragments (0,5), CLIP dense (0,25). L'index lexical est en mémoire (`src/retrieval/lexical.py`).
+   - Fusion RRF par page, reranking multilingue des 10 premières pages (`RAG_RERANK=multi`), repli sur l'ordre de fusion.
+   - Page absente ou hors du document : citée « page non établie », avec une incertitude élevée.
 4. **Génération** (`src/rag/chain.py`) : Qwen3:14b, marqueurs `[S#]` vérifiés contre les sources récupérées, réponse
    `MaintiDocAnswer` (citations, incertitude, clarification). Les photos passent d'abord par Qwen2.5-VL
-   (`src/rag/photo.py`).
+   (`src/rag/photo.py`). Questions hors sujet : si le score du reranker est inférieur à 0 et qu'aucun fabricant ni
+   équipement n'est nommé, Qwen3 classe d'abord la question (TECHNICAL ou GENERAL) ; GENERAL → refus sans citation.
+   Si cette classification échoue, le seuil −2,5 décide (`reports/RETRIEVAL_V2.md`).
 
 ## 3. Workflow agentique et validation humaine
 

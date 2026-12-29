@@ -4,6 +4,9 @@ Date : 2026-12-20 · Branche : `feature/security-auth` (commits locaux, **rien n
 Conformité exigence par exigence : `docs/AUDIT_CONFORMITE_PROFESSEUR.md`.
 Rapports générés : `reports/EVALUATION_REPORT.md`, `reports/RERANKER_METRICS.md`, `reports/QDRANT_BGE_METRICS.md`.
 
+> **Mise à jour du 29/12/2026 : section 10** (citations de pages, recherche, questions hors sujet, n8n, Telegram, évaluation
+> **136/150**). Les sections 1 à 9 décrivent l'état du 20/12 et ne sont pas mises à jour.
+
 > État final du 20/12/2026 : sections 7 à 9. Conclusion : **PRÊT AVEC QUELQUES LIMITES DOCUMENTÉES**. Branche à remettre : `publish/clean`.
 
 ## 1. Problèmes trouvés à l'audit
@@ -331,3 +334,100 @@ Adresses :
 
 Comptes de démonstration : technicien.demo, responsable.demo et lecteur.demo @maintidoc.local (mots de passe dans
 `data/.secrets/demo_accounts.txt`, non versionné).
+
+## 10. Finalisation du 21 au 29/12/2026 (branche `feature/finalisation-v2`, rien n'a été poussé)
+
+### Évaluation avant / après (150 scénarios, attentes inchangées)
+
+| Catégorie | 20/12 (départ) | 21/12 | **29/12 (code final)** |
+|---|---|---|---|
+| **Total** | **110/150** | **135/150** | **136/150** |
+| Page exacte dans les 5 premiers résultats | 60/99 | 85/99 | 85/99 |
+| MRR@10 | 0,437 | 0,711 | 0,711 |
+| Bon manuel en premier | 0,899 | 0,990 | 0,990 |
+| Réponses sourcées et refus hors corpus (Qwen3) | 15/15 | 14/15 | **15/15** (hors corpus refusées 3/3) |
+| Photo → bon manuel (page exacte) | 4/5 (2/5) | 5/5 (3/5) | 5/5 (2/5) |
+| MCP, validation humaine, sécurité | 10/10, 10/10, 11/11 | 10/10, 10/10, 11/11 | 10/10, 10/10, 11/11 |
+
+Du départ au code final : 29 scénarios gagnés, 3 perdus (RET-032, RET-040, RET-064). Du 21/12 au code final : OOC-01
+gagné, aucun perdu. Mêmes 150 questions et mêmes attentes dans les trois passages (vérifié). Page exacte sur photo :
+IMG-01 a le même score (0,7241) dans les deux derniers passages, mais la figure existe à l'identique p. 1 et p. 148 et
+l'ordre entre scores égaux varie ; ce n'est pas un changement de code. Durée du dernier passage : 27 min. Latences plus
+élevées le 29/12 (recherche p50 2,8 s contre 0,9 s) : d'autres projets Docker occupaient la mémoire de la machine.
+
+### Les 40 échecs de départ : causes
+
+| Cause | Correction |
+|---|---|
+| Fusion par fragment et BGE-M3 dilué | Fusion par page, nouveaux poids, reranker multilingue |
+| Mot ambigu envoyé vers le mauvais manuel (« vis », « roue ») | Filtre strict seulement si le fabricant ou l'équipement est nommé |
+| 2 005 fragments SKF cités 4 pages trop tôt, 12 fichiers de page faux | `scripts/audit_pages.py` ; tous les éléments sont vérifiés par un test |
+| Photo allongée rognée par CLIP (IMG-04) | Photo complétée en carré |
+
+### Les 14 échecs restants
+
+- **RET-032, 033, 034** : l'attente est fausse. Le texte est à la page 186 du PDF, le jeu de test indique 182 (page sans
+  texte). MaintiDoc trouve la page 186 au rang 1 pour RET-032 et au rang 4 pour RET-034. L'attente n'a pas été modifiée et
+  les trois restent comptés comme échecs.
+- **RET-040, 064** : bonne page au rang 7.
+- **RET-019, 020, 050, 059, 070, 071, 077, 093, 095** : bonne page absente des 10 premiers résultats. Les questions sont
+  courtes ou mal traduites (« compresseur à vide », « trou cylindrique ») et plusieurs pages traitent du même sujet, alors
+  qu'une seule est acceptée. 150/150 n'est pas atteignable sans adapter le système au jeu de test.
+
+### Questions hors sujet et refus injustifiés (OOC-01, puis correction des refus à tort)
+
+- **OOC-01** (« capitale de l'Australie ») échouait : score −1,99, juste au-dessus du seuil de refus (−2,5), et Qwen3 décrivait
+  des tableaux SKF. Le seuil n'a pas été déplacé pour ce cas.
+- Quand le score est inférieur à 0 et qu'aucun fabricant ni équipement n'est nommé, Qwen3 classe désormais la question
+  (TECHNICAL ou GENERAL, « TECHNICAL » en cas de doute). Le seuil −2,5 ne décide plus que si cette classification échoue.
+- La première consigne de classification refusait à tort 13 questions de maintenance sur 60 (dont 4 réellement refusées
+  dans MaintiDoc, les 9 autres ayant un bon score). Dans 12 cas sur 13, la bonne page était trouvée : erreur de
+  classification (comparaisons de machines, composants sans nom de machine, questions vagues), pas de recherche.
+- Consigne retenue, mesurée avec Qwen3 réel hors des 150 scénarios : refus à tort 0/60 (mise au point), 1/127 (contrôle),
+  0/24 (questions techniques courtes, jeu rédigé avant l'essai) ; hors sujet refusées 20/20, 24/25, 16/16. Détail :
+  `reports/RETRIEVAL_V2.md`.
+- Une formule de refus imposée à Qwen3 le 21/12 faisait refuser des réponses présentes dans les sources (RAG-04, RAG-05,
+  question avec photo). Elle a été retirée : la consigne de réponse est revenue à celle de `8efb130`.
+
+### Fonctions ajoutées ou terminées
+
+| Fonction | État |
+|---|---|
+| Citations | Page du PDF et numéro imprimé s'il diffère ; page inconnue annoncée « non établie » avec incertitude élevée |
+| Recherche | 0,4 à 1,2 s une fois les modèles chargés (jusqu'à 23 s avant) ; préchargement au démarrage |
+| n8n | Webhooks signés dans les deux sens, 2 workflows, brouillon seulement ; **essai réel réussi avec n8n 3.6.8** (`docs/N8N.md`) |
+| Telegram | Mode test sans jeton, erreurs, conversations privées, taille des photos ; **non testé sur Telegram** (`docs/TELEGRAM.md`) |
+| Workflow | Une décision en attente survit au redémarrage de l'API (PostgresSaver) |
+| Descriptions de figures | Cohérentes avec les figures indexées (test). `image_descriptions.json` n'est qu'un cache de l'article de démonstration, hors corpus. ChromaDB contient un ancien index de 236 éléments que l'application n'utilise pas |
+
+### Tests
+
+Résultats du 29/12/2026 sur le code final (image Docker reconstruite ce jour) :
+
+| Suite | Résultat |
+|---|---|
+| `pytest` (suite par défaut) | **177 réussis**, 0 échec, 33 exclus (llm/docker), 345 s |
+| `pytest -m llm` (Qwen3 et Qwen2.5-VL réels) | **28/28**, 884 s : démo Grundfos p. 23, Atlas et SKF, agent ReAct, VLM, classification de 11 questions techniques et 6 hors sujet, refus sans citation |
+| `pytest -m docker` | **5/5** |
+| 15 scénarios RAG rejoués seuls (Qwen3 réel) | **15/15** |
+| Parcours par rôle (`scripts/verify_journeys.py`, pile Docker) | **25/25** |
+| Démonstrations par l'API Docker | Grundfos p. 23 (avec p. 5, 6, 12), Atlas Copco p. 77, SKF p. 72, photo Grundfos → p. 23 |
+| Audit des pages | 0 page fausse (test sur tous les éléments) |
+
+Test ajusté : `test_comparison_of_machines_passes_the_off_topic_check`, écrit le 21/12, vérifie que la question atteint
+Qwen3 au lieu d'exiger une réponse sourcée. Aucun test existant n'a été modifié, désactivé ou supprimé.
+
+### Limites restantes
+
+- Telegram réel : il faut un jeton. n8n vers Slack ou e-mail : nœud à configurer. n8n comme client MCP : non testé.
+- Figures Atlas Copco et SKF : descriptions Qwen2.5-VL partielles ; la recherche par image couvre toutes les figures.
+- Figure présente à l'identique sur plusieurs pages : la page exacte ne peut pas être déduite de l'image seule.
+- Première question sur une installation neuve : téléchargement du reranker (470 Mo).
+- Supports « Résumé Agentic AI et MCP » et « Part 2 … V4 », et vidéos : absents ou non consultés.
+- Les conteneurs applicatifs tournent en root ; à changer avant une mise en production.
+- « Machine à piston ou machine à vis » : la question passe le contrôle du sujet, mais Qwen3 juge les sources insuffisantes
+  avec les trois consignes essayées, alors que la page attendue est trouvée. Les refus de Qwen3 varient d'une exécution à
+  l'autre pour les questions limites.
+- Classification : 1 question valable sur 127 refusée à tort (« énergie récupérée dans les pays nordiques ») ; une question
+  hors sujet à bon score (« œuf dur ») n'est pas classée, c'est Qwen3 qui la refuse.
+- Une question au score faible demande un appel de plus à Qwen3 (0,6 à 1 s une fois chargé).

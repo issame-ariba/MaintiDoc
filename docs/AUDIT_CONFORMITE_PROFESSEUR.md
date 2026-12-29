@@ -33,11 +33,9 @@ description de la consigne (voir ligne correspondante), sans pouvoir en vérifie
 - **Encodeur image : CLIP ViT-B-32 (LAION)**, anglais. La feuille de route demande un « encodeur multilingue
   compatible CLIP ». Les questions françaises sont traduites en mots-clés anglais avant la recherche
   (glossaire et réécriture par Qwen3).
-- **Reranker initial : `cross-encoder/ms-marco-MiniLM-L-12-v2`** (anglais) au lieu du multilingue
-  `mmarco-mMiniLMv2` prévu : le téléchargement de 470 Mo depuis Hugging Face plafonnait à ≈ 38 Ko/s et n'a pas
-  abouti. Le modèle anglais était déjà en cache local. Le reranker reçoit donc la requête traduite en anglais,
-  ce qui est cohérent avec un corpus anglais. Le modèle multilingue reste sélectionnable
-  (`RERANKER_BASE_MODEL`).
+- **Reranker : `mmarco-mMiniLMv2` multilingue**, celui prévu à l'origine. Il est utilisé par défaut depuis le 21/12, après
+  mesure sur la partie validation (`reports/RETRIEVAL_V2.md`). Le modèle anglais initial et le modèle adapté aux manuels,
+  comparés dans `reports/RERANKER_METRICS.md`, restent sélectionnables (`RAG_RERANK=base|adapted`).
 
 ## 3. Tableau de conformité
 
@@ -72,7 +70,7 @@ Légende : **Conforme et testé** · **Partiellement conforme** · **Non implém
 | Brouillons de tickets + interruption pour approbation humaine explicite | Feuille de route p.3, L3.4-L3.5 | Conforme et testé | Pas d'interruption effective | Nœud `human_review` avec `interrupt()` ; reprise par l'utilisateur qui a lancé le workflow (Streamlit, API `/workflow/{id}/resume`, bot) | `tests/test_workflow.py` |
 | Approbation liée au contenu exact et à l'utilisateur ; idempotence | Feuille de route p.3 | Conforme et testé | Deux systèmes de tickets incompatibles | `src/maintenance/tickets.py` : BROUILLON → EN ATTENTE → VALIDÉ/REFUSÉ (+ ANNULÉ), empreinte SHA-256, séparation des tâches, journal `ticket_events` | `tests/test_tickets_workflow.py` |
 | L'assistant ne crée le ticket qu'après approbation explicite | Feuille de route p.3 (critère étape 3) | Conforme et testé | — | L'IA crée un BROUILLON ; seule la validation humaine produit le jeton ; l'ordre de travail exige ce jeton | `tests/test_mcp_e2e.py`, `tests/test_api.py` |
-| Bot Telegram (aiogram) relié à FastAPI, commandes /start /ask /analyze /history /tickets /create_ticket /approve /cancel | Feuille de route p.3-4, L4.1 | Partiellement conforme | Bot **cassé** (importait `compute_approval_token` inexistant) et contournant l'API | `src/bot/telegram_bot.py` réécrit en client de l'API ; liaison de compte par code à usage unique ; approbation du contenu exact | `tests/test_telegram_bot.py` (8 tests contre l'API réelle) ; **Telegram lui-même non testé** (pas de jeton de bot) |
+| Bot Telegram (aiogram) relié à FastAPI, commandes /start /ask /analyze /history /tickets /create_ticket /approve /cancel | Feuille de route p.3-4, L4.1 | Partiellement conforme | Bot **cassé** (importait `compute_approval_token` inexistant) et contournant l'API | `src/bot/telegram_bot.py` réécrit en client de l'API ; liaison de compte par code à usage unique ; approbation du contenu exact ; mode test `--console` | `tests/test_telegram_bot.py` (14 tests : API réelle, répartiteur aiogram, mode test sans jeton) ; **Telegram lui-même non testé** (pas de jeton de bot) |
 | Comptes de messagerie liés à des identités autorisées | Feuille de route p.4, L4.2 | Conforme et testé | — | `/auth/telegram/link-code` + `/bot/link` ; code généré depuis Streamlit | `tests/test_telegram_bot.py` |
 | Docker Compose, dépendances versionnées | Feuille de route p.4, L4.3 | Conforme et testé | Pas de service MCP ; `.dockerignore` absent (image de 7 Go) ; ports en conflit | `docker-compose.yml` (postgres 5433, mcp 8003, api 8002, streamlit 8502, qdrant) ; `Dockerfile` avec cache pip | `tests/test_docker.py` (5/5), `/health` |
 | Guide d'installation | Feuille de route p.4, L4.3 | Conforme et testé | README sans installation de l'environnement Python ; manifeste des PDF non versionné | Section « Installation de l'environnement Python » du README ; `data/pdf/metadata/documents_manifest.json` (URL source + SHA-256 des 3 PDF) versionné ; `scripts/download_manuals.py` (téléchargement depuis les URL officielles + contrôle SHA-256) | relecture ; `tests/test_corpus_manifest.py` ; téléchargement réel des 3 PDF dans un dossier vide, empreintes conformes |
@@ -90,17 +88,18 @@ Légende : **Conforme et testé** · **Partiellement conforme** · **Non implém
 | Pas de pilotage de machines | Feuille de route p.1 et p.5 | Conforme et testé | — | Aucun outil d'action machine ; tickets = demandes d'intervention | revue des outils (`tests/test_agent_react.py`) |
 | Secrets protégés, entrées non fiables, limites d'appels, journalisation | Feuille de route p.5 | Conforme et testé | — | Secrets dans `.env` (ignoré), assainissement anti-injection, limite API 429, `MAX_TOOL_CALLS`, journal `access_logs` | `tests/test_api.py`, `tests/test_workflow.py` |
 | Scénario SAV : catégories « Documentation et photo » / « Garantie », outil local `consulter_garantie` | Support absent (consigne transmise par le porteur) | Partiellement conforme | Absent | Catégorie détectée dans `understand` ; « Garantie » → outil LOCAL `src/maintenance/warranty.py` (sans MCP ni LLM, données fictives) ; « Documentation et photo » → RAG multimodal | `tests/test_workflow.py` (3 tests) |
-| n8n comme client MCP | Cours p. 142, 146 | Non implémenté | — | Optionnel dans le cours ; le serveur Streamable HTTP est compatible (URL + en-tête d'identité) | — |
-| PostgresSaver (checkpointer persistant) | Cours p. 26 | Non implémenté | — | `InMemorySaver` (les tickets et conversations sont, eux, persistés dans PostgreSQL) | — |
+| n8n | Cours p. 142, 146 | Partiellement conforme | Absent | Intégration par webhooks signés : événements de tickets sortants, alertes entrantes en BROUILLON (`src/integrations/n8n.py`, `integrations/n8n/`). n8n comme client MCP : non testé | `tests/test_n8n.py` (12 tests) ; essai réel avec n8n 3.6.8 (`docs/N8N.md`) |
+| PostgresSaver (checkpointer persistant) | Cours p. 26 | Conforme et testé | `InMemorySaver` | `src/agent/checkpoint.py` : une décision en attente survit au redémarrage de l'API ; fil effacé une fois terminé | `tests/test_workflow.py` |
 
-## 4. Mesures (résultats observés le 20/12/2026)
+## 4. Mesures (résultats observés, mis à jour le 29/12/2026)
 
 | Mesure | Résultat | Source |
 |---|---|---|
-| Évaluation sur 150 scénarios | 110/150 : RAG 15/15, MCP 10/10, validation 10/10, sécurité 11/11, multimodal 4/5, page exacte 60/99 (avant Qdrant : 96/150, page exacte 47/99) | `reports/EVALUATION_REPORT.md` |
+| Évaluation sur 150 scénarios | **136/150** le 29/12 (code final) : RAG 15/15, MCP 10/10, validation 10/10, sécurité 11/11, multimodal 5/5, page exacte 85/99, MRR@10 0,711 (départ : 110/150, page exacte 60/99) |
 | BGE-M3/Qdrant contre sans Qdrant (TEST, 100 requêtes) | nDCG@5 0,378 → 0,456 ; Recall@5 0,46 → 0,61 ; significatif | `reports/QDRANT_BGE_METRICS.md` |
 | Reranker initial contre sans reranker (pipeline) | +0,076 nDCG@5, significatif | `reports/RERANKER_METRICS.md` |
-| Reranker adapté contre initial (pipeline) | −0,028 nDCG@5, significatif : **pas d'amélioration** ; reranking désactivé par défaut | `reports/RERANKER_METRICS.md` |
+| Reranker adapté contre initial (pipeline) | −0,028 nDCG@5, significatif : **pas d'amélioration** ; non utilisé. Par défaut : reranker multilingue mMiniLM (`RAG_RERANK=multi`, `reports/RETRIEVAL_V2.md`) | `reports/RERANKER_METRICS.md` |
 | Installation neuve depuis un clone de `publish/clean` | téléchargement + SHA-256, indexation complète, image Docker, `/health` ok, pytest 135, `-m llm` 7/7, parcours 25/25, 3 démos aux mêmes pages | `FINALIZATION_REPORT.md` §9 |
-| Tests automatisés | pytest : 135 réussis (suite par défaut) ; `-m docker` 5/5 ; `-m llm` 7/7 ; parcours par rôle 25/25 | `pytest`, `reports/ACCESS_JOURNEYS.md` |
-| Démos imposées (Qwen3 réel) | Grundfos p. 23 ; Atlas et SKF fondées sur le bon manuel | `tests/test_llm_integration.py` |
+| Tests automatisés | 29/12 : pytest 177 réussis (suite par défaut) ; `-m docker` 5/5 ; `-m llm` 28/28 ; parcours par rôle 25/25 ; audit des pages : 0 page fausse | `pytest`, `reports/ACCESS_JOURNEYS.md`, `FINALIZATION_REPORT.md` §10 |
+| Démos imposées (Qwen3 réel) | Grundfos p. 23 ; Atlas Copco p. 77 ; SKF p. 72 ; photo Grundfos → p. 23 (API Docker, 29/12) | `tests/test_llm_integration.py` |
+| Questions hors sujet (Qwen3 réel, hors des 150 scénarios) | refus à tort 1/211 questions de maintenance ; hors sujet écartées par le contrôle 60/61 (la 61e est refusée par Qwen3) | `reports/RETRIEVAL_V2.md` |

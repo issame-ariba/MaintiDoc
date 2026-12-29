@@ -30,8 +30,8 @@ MaintiDoc ne pilote aucun équipement. L'IA propose ; un responsable humain déc
 | Brique | Rôle | Fichiers |
 |---|---|---|
 | PGVector | Base multimodale principale (texte, tableaux, images, descriptions) commune à tous les clients | `src/vectorstore/stores.py`, `src/retrieval/hybrid.py` |
-| Qdrant + BGE-M3 | 2 292 passages de page encodés par BGE-M3 (Ollama, 1 024 dim.), 3e liste de la fusion RRF (poids 2, question d'origine) : +0,078 nDCG@5 mesuré | `src/vectorstore/qdrant_bge.py` |
-| Reranker | Cross-encoder ms-marco-MiniLM-L-12-v2 (requête anglaise), adapté aux manuels (1 138 exemples) ; désactivé par défaut (`RAG_RERANK`), voir `reports/RERANKER_METRICS.md` | `src/reranking/` |
+| Qdrant + BGE-M3 | 2 256 passages de page encodés par BGE-M3 (Ollama, 1 024 dim.), liste principale de la fusion (question d'origine) | `src/vectorstore/qdrant_bge.py` |
+| Reranker | Par défaut mmarco-mMiniLMv2 (multilingue, 470 Mo téléchargés au premier usage). Modèle anglais initial et modèle adapté aux manuels conservés pour comparaison (`reports/RERANKER_METRICS.md`) | `src/reranking/` |
 | CLIP ViT-B-32 | Embeddings texte/image (512 d), recherche visuelle | `src/embeddings/clip_embedder.py` |
 | Qwen3:14b | Réponses sourcées, réécriture de requête, agent ReAct, proposition de ticket | `src/rag/chain.py`, `src/agent/` |
 | Qwen2.5-VL:3b | Description des figures et des photos d'équipement | `src/multimodal/image_describer.py`, `src/rag/photo.py` |
@@ -39,18 +39,21 @@ MaintiDoc ne pilote aucun équipement. L'IA propose ; un responsable humain déc
 | MCP | Historique, recherche d'interventions, tickets ouverts, brouillons, `create_ticket` (jeton), enregistrement | `src/mcp/server.py`, `src/mcp/client.py` |
 | Tickets | BROUILLON → EN ATTENTE DE VALIDATION → VALIDÉ / REFUSÉ (+ ANNULÉ) → ordre de travail | `src/maintenance/tickets.py`, `src/maintenance/approval.py` |
 | Garantie (SAV) | Outil LOCAL `consulter_garantie` (catégorie « Garantie », données fictives) | `src/maintenance/warranty.py` |
-| Bot Telegram | Client de l'API ; liaison de compte par code à usage unique | `src/bot/telegram_bot.py` |
+| Bot Telegram | Client de l'API ; liaison de compte par code à usage unique ; mode test sans jeton | `src/bot/telegram_bot.py` |
+| n8n | Webhooks signés : événements de tickets sortants, alertes entrantes en BROUILLON | `src/integrations/n8n.py`, `integrations/n8n/` |
 
 ### Recherche hybride
 
 1. Traduction de la question en mots-clés anglais : glossaire de maintenance, puis Qwen3. Le corpus est en anglais.
-2. Routage vers le bon manuel : Grundfos (pompes), Atlas Copco (air comprimé) ou SKF (roulements).
-   Le routage se fait selon les termes de la question ou l'équipement (`PMP-`, `CMP-`, `BRG-`).
-3. Recherche dense CLIP (HNSW cosinus), recherche plein texte PostgreSQL pondérée par IDF et, si l'index existe,
-   recherche dense BGE-M3 dans Qdrant (`HYBRID_QDRANT=auto|on|off`).
-4. Fusion RRF, puis un résultat par page. Le contexte est lu dans le fichier texte de la page.
-   Reranking optionnel des 20 meilleures pages par cross-encoder (`RAG_RERANK=none|base|adapted`).
-5. Qwen3 répond en JSON structuré avec des marqueurs `[S1]`. Le code ne garde que les citations qui
+2. Routage : un fabricant nommé ou un équipement (`PMP-`, `CMP-`, `BRG-`) limite la recherche à son manuel. Le simple
+   vocabulaire (« vis », « roue », « graisse ») ne donne qu'un léger bonus, car ces mots existent dans les trois manuels.
+3. Quatre listes : BGE-M3 sur les passages de page (Qdrant, question d'origine), BM25 sur les mêmes passages, plein texte
+   pondéré par IDF sur les fragments (texte, tableaux, descriptions de figures) et CLIP dense.
+4. Fusion RRF au niveau de la **page**, puis reranking multilingue des 10 premières pages (`RAG_RERANK=multi|none|base|adapted`).
+   Une page dont le titre de section répond à la question garde toujours une place. Mesures : `reports/RETRIEVAL_V2.md`.
+5. Question hors sujet (score faible, aucun fabricant ni équipement nommé) : Qwen3 la classe d'abord, et une question
+   générale est refusée sans citation (`reports/RETRIEVAL_V2.md`).
+6. Qwen3 répond en JSON structuré avec des marqueurs `[S1]`. Le code ne garde que les citations qui
    correspondent à des sources réellement récupérées : document, version, **page PDF exacte** et extrait.
 
 ### Workflow de ticket (validation humaine)
@@ -245,11 +248,13 @@ Consultez `.env.example`.
 
 ### Bot Telegram (optionnel)
 
-Définissez dans `.env` les variables `TELEGRAM_BOT_TOKEN` et `BOT_SERVICE_TOKEN` (24 caractères ou plus,
-partagé avec l'API). Lancez ensuite `.venv\Scripts\python -m src.bot.telegram_bot`. Dans la page
-**État du système**, générez un code, puis envoyez `/start <code>` au bot. Commandes disponibles :
-`/ask`, photo avec légende `/analyze`, `/history PMP-101`, `/tickets`, `/create_ticket`, `/submit`,
-`/approve <id>` (affiche le contenu et son empreinte), `/approve <id> <empreinte>`, `/refuse`, `/cancel`.
+Sans jeton Telegram : `.venv\Scripts\python -m src.bot.telegram_bot --console` (mêmes commandes, même API, mêmes droits).
+Avec un jeton : `docker.exe compose --profile bot up -d bot`. Configuration et validation : `docs/TELEGRAM.md`.
+
+### n8n (optionnel)
+
+Événements de tickets envoyés à n8n, et alertes n8n transformées en tickets BROUILLON, par webhooks signés. Deux workflows
+prêts à importer dans `integrations/n8n/`. Mise en route : `docs/N8N.md`.
 
 ### MCP Inspector
 
@@ -308,7 +313,8 @@ L'architecture est décrite dans `docs/ARCHITECTURE.md`.
 | `scripts/create_demo_users.py` | Crée les comptes de démonstration |
 | `scripts/verify_journeys.py` | Vérifie les parcours par rôle contre l'API déployée |
 | `scripts/download_manuals.py` | Télécharge les 3 manuels depuis leurs URL officielles et vérifie leur SHA-256 |
-| `scripts/fix_page_numbers.py` | Réaligne les pages des fragments texte, sans réindexation (déjà appliqué) |
+| `scripts/audit_pages.py` | Compare chaque page indexée au PDF ; `--apply` corrige après sauvegarde -> `reports/PAGE_AUDIT.md` |
+| `scripts/fix_page_numbers.py` | Première correction des pages SKF, incomplète, remplacée par `audit_pages.py` |
 | `scripts/describe_missing_figures.py` | Décrit avec Qwen2.5-VL les figures non décrites (ajout seul) |
 | `src/vectorstore/qdrant_bge.py` | Construit l'index Qdrant + BGE-M3 |
 | `src/indexing/indexer.py` | Indexe le corpus (à ne relancer que si le corpus change) |
@@ -346,6 +352,7 @@ L'architecture est décrite dans `docs/ARCHITECTURE.md`.
 - Qwen3:14b et Qwen2.5-VL se partagent 8 Go de VRAM : le VLM est libéré une minute après usage.
 - Les équipements et l'historique sont des données de démonstration.
 - Le bot Telegram est testé contre l'API réelle, mais pas sur Telegram même : aucun jeton de bot n'est configuré.
+- n8n est testé en réel pour les deux workflows fournis ; l'envoi vers une messagerie reste à configurer.
 - La garantie (dates et durées) et l'historique des équipements sont des données fictives de démonstration.
 - `src/indexing/qdrant_indexer.py` et `src/reranking/dataset.py` visent l'ancien corpus fictif et sont conservés
   à titre historique.

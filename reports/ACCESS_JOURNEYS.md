@@ -1,6 +1,6 @@
 # Parcours utilisateurs et contrôles d'accès (L1.6)
 
-Généré le 2026-12-20T18:32:18+00:00 par `python -m scripts.verify_journeys` contre http://localhost:8002 — **25/25 contrôles réussis**.
+Généré le 2026-12-29T10:18:07+00:00 par `python -m scripts.verify_journeys` contre http://localhost:8002 — **25/25 contrôles réussis**.
 
 | Contrôle | Résultat |
 |---|---|
