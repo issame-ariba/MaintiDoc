@@ -14,7 +14,7 @@ Les PDF alimentent le RAG ; aucun LLM n'est entraîné ni affiné sur eux. Seul 
 flowchart LR
     subgraph Clients
         UI[Streamlit :8502]
-        BOT[Bot Telegram aiogram]
+        BOT[Bot WhatsApp, webhook Meta]
         SW[Swagger / clients HTTP]
     end
     UI --> CORE
@@ -92,7 +92,8 @@ Cycle d'un ticket (`src/maintenance/tickets.py`) :
 ## 4. Sécurité
 
 - **Identité.** Sessions API (jeton Bearer). Côté MCP, assertion JWT signée en en-tête, jamais en argument d'outil.
-  Pour Telegram, liaison par code à usage unique.
+  Pour WhatsApp (et Telegram), liaison par code à usage unique ; webhook WhatsApp authentifié par sa signature
+  HMAC-SHA256 (secret de l'application Meta).
 - **Autorisations.** Vérifiées côté serveur : rôles lecteur, technicien et responsable, plus périmètre machines par
   utilisateur.
 - **Entrées.** Détection et nettoyage des injections de prompt (`src/security/input_validator.py`), limite de débit,

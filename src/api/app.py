@@ -18,6 +18,7 @@ from __future__ import annotations
 import io
 from contextlib import asynccontextmanager
 import logging
+import re
 import threading
 import time
 import uuid
@@ -38,6 +39,7 @@ from src.security.permissions import AuthorizationError, log_access
 from src.security.tokens import TokenError
 
 logger = logging.getLogger("maintidoc.api")
+WHATSAPP_ID = re.compile(r"\d{6,15}")              # numéro international sans « + » (identifiant wa_id)
 
 
 @asynccontextmanager
@@ -76,10 +78,18 @@ async def _unhandled(request: Request, exc: Exception):
 # Identité
 # ---------------------------------------------------------------------------
 def current_user(credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
-                 x_bot_token: str | None = Header(None), x_telegram_user_id: int | None = Header(None)) -> dict:
+                 x_bot_token: str | None = Header(None), x_telegram_user_id: int | None = Header(None),
+                 x_whatsapp_user_id: str | None = Header(None)) -> dict:
     if x_bot_token is not None:
-        if not auth.bot_token_valid(x_bot_token) or x_telegram_user_id is None:
+        if not auth.bot_token_valid(x_bot_token) or (x_telegram_user_id is None) == (x_whatsapp_user_id is None):
             raise HTTPException(401, "Jeton de service du bot invalide.")
+        if x_whatsapp_user_id is not None:
+            if not WHATSAPP_ID.fullmatch(x_whatsapp_user_id):
+                raise HTTPException(401, "Identifiant WhatsApp invalide.")
+            user = auth.user_from_whatsapp(x_whatsapp_user_id)
+            if not user:
+                raise HTTPException(403, "Compte WhatsApp non lié à un compte MaintiDoc autorisé (/start <code>).")
+            return {**user, "channel": "whatsapp"}
         user = auth.user_from_telegram(x_telegram_user_id)
         if not user:
             raise HTTPException(403, "Compte Telegram non lié à un compte MaintiDoc autorisé (/start <code>).")
@@ -173,7 +183,8 @@ class AlertIn(BaseModel):
 
 class LinkIn(BaseModel):
     code: str = Field(min_length=8, max_length=20)
-    telegram_user_id: int
+    telegram_user_id: int | None = None
+    whatsapp_user_id: str | None = Field(None, pattern=r"^\d{6,15}$")
 
 
 # ---------------------------------------------------------------------------
@@ -207,22 +218,31 @@ def me(user: dict = Depends(current_user)):
 def telegram_link_code(user: dict = Depends(current_user)):
     """Code à usage unique (10 min) à saisir dans Telegram : /start <code>."""
     code, ttl = auth.create_link_code(user)
-    return {"code": code, "expires_in": ttl, "instructions": f"Dans Telegram : /start {code}"}
+    return {"code": code, "expires_in": ttl, "instructions": f"Dans WhatsApp, envoyez au bot MaintiDoc : /start {code}"}
 
 
 @app.post("/bot/link", tags=["bot"])
 def bot_link(body: LinkIn, x_bot_token: str | None = Header(None)):
     if not auth.bot_token_valid(x_bot_token):
         raise HTTPException(401, "Jeton de service du bot invalide.")
-    user = auth.consume_link_code(body.code, body.telegram_user_id)
+    if (body.telegram_user_id is None) == (body.whatsapp_user_id is None):
+        raise HTTPException(422, "Indiquer un seul compte de messagerie (Telegram ou WhatsApp).")
+    user = auth.consume_link_code(body.code, body.telegram_user_id, body.whatsapp_user_id)
     if not user:
         raise HTTPException(400, "Code de liaison invalide, expiré ou déjà utilisé.")
-    log_access("telegram_link", user["email"], user["role"], True, f"telegram_user_id={body.telegram_user_id}")
+    if body.whatsapp_user_id:      # numéro de téléphone : seuls les 4 derniers chiffres vont au journal
+        log_access("whatsapp_link", user["email"], user["role"], True, f"whatsapp=…{body.whatsapp_user_id[-4:]}")
+    else:
+        log_access("telegram_link", user["email"], user["role"], True, f"telegram_user_id={body.telegram_user_id}")
     return {"linked": True, "email": user["email"], "role": user["role"]}
 
 
 @app.post("/bot/unlink", tags=["bot"])
-def bot_unlink(user: dict = Depends(current_user), x_telegram_user_id: int | None = Header(None)):
+def bot_unlink(user: dict = Depends(current_user), x_telegram_user_id: int | None = Header(None),
+               x_whatsapp_user_id: str | None = Header(None)):
+    if user["channel"] == "whatsapp" and x_whatsapp_user_id:
+        auth.unlink_whatsapp(x_whatsapp_user_id)
+        return {"unlinked": True}
     if user["channel"] != "telegram" or x_telegram_user_id is None:
         raise HTTPException(400, "Réservé au bot.")
     auth.unlink_telegram(x_telegram_user_id)

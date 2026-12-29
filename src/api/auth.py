@@ -41,6 +41,9 @@ def init_tables() -> None:
         conn.execute("""CREATE TABLE IF NOT EXISTS telegram_links (
             telegram_user_id BIGINT PRIMARY KEY, user_email TEXT NOT NULL,
             linked_at BIGINT NOT NULL, revoked_at BIGINT)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS whatsapp_links (
+            whatsapp_id TEXT PRIMARY KEY, user_email TEXT NOT NULL,
+            linked_at BIGINT NOT NULL, revoked_at BIGINT)""")
         conn.execute("""CREATE TABLE IF NOT EXISTS telegram_link_codes (
             code_hash TEXT PRIMARY KEY, user_email TEXT NOT NULL,
             expires_at BIGINT NOT NULL, used_at BIGINT)""")
@@ -113,7 +116,10 @@ def create_link_code(user: dict) -> tuple[str, int]:
     return code, LINK_CODE_TTL_S
 
 
-def consume_link_code(code: str, telegram_user_id: int) -> dict | None:
+def consume_link_code(code: str, telegram_user_id: int | None = None, whatsapp_id: str | None = None) -> dict | None:
+    """Lie le compte de messagerie (Telegram ou WhatsApp) au compte qui a généré le code."""
+    if (telegram_user_id is None) == (whatsapp_id is None):
+        raise ValueError("un seul canal de messagerie à la fois")
     now = int(time.time())
     with get_connection() as conn:
         row = conn.execute("SELECT user_email, expires_at, used_at FROM telegram_link_codes "
@@ -122,9 +128,14 @@ def consume_link_code(code: str, telegram_user_id: int) -> dict | None:
             conn.rollback()
             return None
         conn.execute("UPDATE telegram_link_codes SET used_at=%s WHERE code_hash=%s", (now, _hash_code(code)))
-        conn.execute("INSERT INTO telegram_links (telegram_user_id, user_email, linked_at) VALUES (%s,%s,%s) "
-                     "ON CONFLICT (telegram_user_id) DO UPDATE SET user_email=EXCLUDED.user_email, "
-                     "linked_at=EXCLUDED.linked_at, revoked_at=NULL", (int(telegram_user_id), row[0], now))
+        if whatsapp_id is not None:
+            conn.execute("INSERT INTO whatsapp_links (whatsapp_id, user_email, linked_at) VALUES (%s,%s,%s) "
+                         "ON CONFLICT (whatsapp_id) DO UPDATE SET user_email=EXCLUDED.user_email, "
+                         "linked_at=EXCLUDED.linked_at, revoked_at=NULL", (str(whatsapp_id), row[0], now))
+        else:
+            conn.execute("INSERT INTO telegram_links (telegram_user_id, user_email, linked_at) VALUES (%s,%s,%s) "
+                         "ON CONFLICT (telegram_user_id) DO UPDATE SET user_email=EXCLUDED.user_email, "
+                         "linked_at=EXCLUDED.linked_at, revoked_at=NULL", (int(telegram_user_id), row[0], now))
         conn.commit()
     return _active_user(row[0])
 
@@ -140,6 +151,19 @@ def unlink_telegram(telegram_user_id: int) -> None:
     with get_connection() as conn:
         conn.execute("UPDATE telegram_links SET revoked_at=%s WHERE telegram_user_id=%s",
                      (int(time.time()), int(telegram_user_id)))
+        conn.commit()
+
+
+def user_from_whatsapp(whatsapp_id: str) -> dict | None:
+    with get_connection() as conn:
+        row = conn.execute("SELECT user_email FROM whatsapp_links WHERE whatsapp_id=%s AND revoked_at IS NULL",
+                           (str(whatsapp_id),)).fetchone()
+    return _active_user(row[0]) if row else None
+
+
+def unlink_whatsapp(whatsapp_id: str) -> None:
+    with get_connection() as conn:
+        conn.execute("UPDATE whatsapp_links SET revoked_at=%s WHERE whatsapp_id=%s", (int(time.time()), str(whatsapp_id)))
         conn.commit()
 
 

@@ -1,5 +1,8 @@
 # Bot Telegram
 
+> **Remplacé par le bot WhatsApp au démarrage** (`docs/WHATSAPP.md`), à la demande du porteur du projet. Ce bot
+> reste dans le code, testé, et peut être lancé à la main : `python -m src.bot.telegram_bot`.
+
 Le bot est un client de l'API : il ne lit ni la base ni l'index, et l'API vérifie les droits à chaque requête. Le compte
 Telegram est relié à un compte MaintiDoc par un code à usage unique (10 minutes) ; aucun mot de passe ne passe par Telegram.
 Le bot ne répond qu'en conversation privée.

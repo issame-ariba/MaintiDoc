@@ -1,13 +1,14 @@
 # MaintiDoc — rapport de finalisation
 
-Date : 2026-12-20 · Branche : `feature/security-auth` (commits locaux, **rien n'a été poussé**).
+**Version à remettre : branche `main` du dépôt GitHub** (commit final du 29/12/2026, évaluation **136/150**).
 Conformité exigence par exigence : `docs/AUDIT_CONFORMITE_PROFESSEUR.md`.
-Rapports générés : `reports/EVALUATION_REPORT.md`, `reports/RERANKER_METRICS.md`, `reports/QDRANT_BGE_METRICS.md`.
+Rapports générés : `reports/EVALUATION_REPORT.md`, `reports/RETRIEVAL_V2.md`, `reports/PAGE_AUDIT.md`,
+`reports/RERANKER_METRICS.md`, `reports/QDRANT_BGE_METRICS.md`, `reports/ACCESS_JOURNEYS.md`.
 
-> **Mise à jour du 29/12/2026 : section 10** (citations de pages, recherche, questions hors sujet, n8n, Telegram, évaluation
-> **136/150**). Les sections 1 à 9 décrivent l'état du 20/12 et ne sont pas mises à jour.
-
-> État final du 20/12/2026 : sections 7 à 9. Conclusion : **PRÊT AVEC QUELQUES LIMITES DOCUMENTÉES**. Branche à remettre : `publish/clean`.
+> **Où lire l'état final :** section 10 (finalisation du 21 au 29/12 : citations de pages, recherche, questions hors sujet,
+> n8n, Telegram, tests et évaluation) et section 11 (installation neuve depuis GitHub). Les sections 1 à 9 retracent le
+> travail jusqu'au 20/12 ; les branches qu'elles citent (`feature/security-auth`, `publish/clean`) sont des étapes
+> intermédiaires, et leurs chiffres (110/150, 135 tests) sont remplacés par ceux de la section 10.
 
 ## 1. Problèmes trouvés à l'audit
 

@@ -69,12 +69,13 @@ class ApiClient:
     service_token: str = field(default_factory=lambda: os.getenv("BOT_SERVICE_TOKEN", ""))
     transport: httpx.AsyncBaseTransport | None = None
     timeout: float = 600.0
+    user_header: str = "X-Telegram-User-Id"        # X-Whatsapp-User-Id pour le bot WhatsApp
 
     def _client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(base_url=self.base_url, transport=self.transport, timeout=self.timeout)
 
     async def call(self, tg_user: int, method: str, path: str, **kw) -> dict:
-        headers = {"X-Bot-Token": self.service_token, "X-Telegram-User-Id": str(tg_user)}
+        headers = {"X-Bot-Token": self.service_token, self.user_header: str(tg_user)}
         try:
             async with self._client() as c:
                 r = await c.request(method, path, headers=headers, **kw)
@@ -110,17 +111,19 @@ class Pending:
 class MaintiDocBot:
     """Logique des commandes, indépendante d'aiogram (testable avec l'API réelle)."""
 
-    def __init__(self, api: ApiClient | None = None):
+    LABELS = {"telegram": "Telegram", "whatsapp": "WhatsApp"}
+
+    def __init__(self, api: ApiClient | None = None, channel: str = "telegram"):
         self.api = api or ApiClient()
+        self.channel, self.label = channel, self.LABELS[channel]
         self.pending: dict[int, Pending] = {}
 
     def _p(self, tg: int) -> Pending:
         return self.pending.setdefault(tg, Pending())
 
-    @staticmethod
-    def _err(exc: ApiError) -> str:
+    def _err(self, exc: ApiError) -> str:
         if exc.status == 403 and "non lié" in str(exc):
-            return ("🔒 Compte Telegram non lié. Dans MaintiDoc, page « État du système », générez un code puis "
+            return (f"🔒 Compte {self.label} non lié. Dans MaintiDoc, page « État du système », générez un code puis "
                     "envoyez /start <code>.")
         return f"⛔ {exc}" if exc.status in (400, 403, 404, 409, 422) else f"⚠️ Erreur serveur ({exc.status}) : {exc}"
 
@@ -128,7 +131,8 @@ class MaintiDocBot:
     async def start(self, tg: int, args: str) -> str:
         if args.strip():
             try:
-                r = await self.api.call(tg, "POST", "/bot/link", json={"code": args.strip(), "telegram_user_id": tg})
+                key = "whatsapp_user_id" if self.channel == "whatsapp" else "telegram_user_id"
+                r = await self.api.call(tg, "POST", "/bot/link", json={"code": args.strip(), key: str(tg) if self.channel == "whatsapp" else tg})
                 return f"✅ Compte lié : {r['email']} (rôle {r['role']}). Tapez /ask suivi de votre question."
             except ApiError as exc:
                 return self._err(exc)
@@ -238,7 +242,7 @@ class MaintiDocBot:
             if not pend or pend["id"] != tid or not pend["content_hash"].startswith(parts[1].lower()):
                 return f"⛔ Empreinte inconnue : affichez d'abord le ticket avec /approve {tid}."
             r = await self.api.call(tg, "POST", f"/tickets/{tid}/validate",
-                                    json={"comment": "validé via Telegram", "content_hash": pend["content_hash"]})
+                                    json={"comment": f"validé via {self.label}", "content_hash": pend["content_hash"]})
             self._p(tg).approval = None
             tr = r.get("transmission") or {}
             wo = (f"Ordre de travail {tr['work_order']} créé (MCP create_ticket)." if tr.get("work_order")
@@ -268,7 +272,7 @@ class MaintiDocBot:
                 r = await self.api.call(tg, "POST", f"/workflow/{p.workflow_thread}/resume", json={"action": "cancel"})
                 return (r.get("review") or {}).get("message", "Proposition annulée.")
             if p.ticket_id:
-                await self.api.call(tg, "POST", f"/tickets/{p.ticket_id}/cancel", json={"comment": "annulé via Telegram"})
+                await self.api.call(tg, "POST", f"/tickets/{p.ticket_id}/cancel", json={"comment": f"annulé via {self.label}"})
                 return f"Brouillon #{p.ticket_id} annulé."
             return "Approbation abandonnée."
         except ApiError as exc:
@@ -277,7 +281,7 @@ class MaintiDocBot:
     async def unlink(self, tg: int) -> str:
         try:
             await self.api.call(tg, "POST", "/bot/unlink")
-            return "Compte Telegram délié."
+            return f"Compte {self.label} délié."
         except ApiError as exc:
             return self._err(exc)
 

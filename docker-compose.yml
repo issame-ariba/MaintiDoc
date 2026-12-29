@@ -128,18 +128,25 @@ services:
     volumes:
       - maintidoc_qdrant:/qdrant/storage
 
-  # Bot Telegram : docker compose --profile bot up -d bot   (docs/TELEGRAM.md)
+  # Bot WhatsApp (webhook Meta) : docker compose --profile bot up -d bot   (docs/WHATSAPP.md)
+  # Le bot Telegram reste disponible hors Docker : python -m src.bot.telegram_bot (docs/TELEGRAM.md).
   bot:
     image: maintidoc-app:latest
     container_name: maintidoc-bot
     restart: unless-stopped
     profiles: ["bot"]
-    command: python -m src.bot.telegram_bot
+    command: python -m src.bot.whatsapp_bot
     environment:
       API_URL: http://api:8000
       BOT_SERVICE_TOKEN: ${BOT_SERVICE_TOKEN:-}
-      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      WHATSAPP_ACCESS_TOKEN: ${WHATSAPP_ACCESS_TOKEN:-}
+      WHATSAPP_PHONE_NUMBER_ID: ${WHATSAPP_PHONE_NUMBER_ID:-}
+      WHATSAPP_APP_SECRET: ${WHATSAPP_APP_SECRET:-}
+      WHATSAPP_VERIFY_TOKEN: ${WHATSAPP_VERIFY_TOKEN:-}
+      WHATSAPP_PORT: "8001"
       PYTHONUNBUFFERED: "1"
+    ports:
+      - "127.0.0.1:${WHATSAPP_HOST_PORT:-8004}:8001"
     depends_on:
       - api
 
