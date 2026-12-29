@@ -38,6 +38,24 @@ def test_every_indexed_element_is_on_its_real_pdf_page(manufacturer):
         assert c["non vérifiable"] <= 0.03 * sum(c.values()), (kind, dict(c))
 
 
+def test_audit_still_detects_text_shifted_by_four_pages():
+    """Les pages lues par OCR sont « non vérifiables » ; cela ne doit pas masquer le décalage SKF d'origine."""
+
+    class Shifted:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def execute(self, query, params):
+            rows = [(rid, typ, page - 4, txt, {**meta, "page": page - 4}) if typ == "texte" and page > 4
+                    else (rid, typ, page, txt, meta) for rid, typ, page, txt, meta in
+                    self.conn.execute(query, params).fetchall()]
+            return type("Rows", (), {"fetchall": lambda _: rows})()
+
+    with get_connection() as conn:
+        res = audit_document(Shifted(conn), DOCS["SKF"])
+    assert res["count"]["texte"]["mauvaise page"] > 0.9 * sum(res["count"]["texte"].values()), dict(res["count"]["texte"])
+
+
 def test_qdrant_passages_come_from_the_page_they_cite():
     from src.vectorstore import qdrant_bge
 

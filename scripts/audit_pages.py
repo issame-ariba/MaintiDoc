@@ -35,6 +35,7 @@ from src.database.connection import get_connection
 
 GAP = 0.1                    # écart minimal pour déclarer qu'une autre page convient mieux
 MIN_BEST = 0.5               # en dessous, le fragment n'est reconnaissable nulle part (repères d'imprimerie…)
+OCR_LAYER = 0.5              # couche texte de la page < moitié du fragment : texte issu de l'OCR, non vérifiable
 FIX_TAG = "2026-12-21 page physique d'après l'étiquette et le contenu"
 
 
@@ -77,9 +78,12 @@ def audit_document(conn, doc: dict) -> dict:
             lp = by_label.get(rid.split(":")[2])
             if lp and lp != page and len(grams(text) & pages[lp - 1]) / max(1, len(grams(text))) >= top - GAP:
                 target, top = lp, max(top, MIN_BEST)
+        # Page sans couche texte suffisante (image lue par OCR à l'indexation) : le PDF ne permet pas de vérifier
+        # le fragment ; un mot isolé retrouvé ailleurs (« MOMENTUM », SKF p. 12) ne prouve pas un décalage.
+        ocr_page = len(pages[page - 1]) < OCR_LAYER * len(grams(text))
         if target == page:
             count[kind]["correct"] += 1
-        elif top < MIN_BEST:
+        elif top < MIN_BEST or ocr_page:
             count[kind]["non vérifiable"] += 1
             unknown.append((rid, page, (text or "")[:60]))
         else:

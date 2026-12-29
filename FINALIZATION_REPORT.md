@@ -420,7 +420,9 @@ Qwen3 au lieu d'exiger une réponse sourcée. Aucun test existant n'a été modi
 
 ### Limites restantes
 
-- Telegram réel : il faut un jeton. n8n vers Slack ou e-mail : nœud à configurer. n8n comme client MCP : non testé.
+- Bot WhatsApp réel (Meta Cloud API) : il faut une application Meta et un portefeuille business ; testé avec un faux
+  service Graph et dans un conteneur, pas encore avec un téléphone. n8n vers Slack ou e-mail : nœud à configurer. n8n comme
+  client MCP : non testé.
 - Figures Atlas Copco et SKF : descriptions Qwen2.5-VL partielles ; la recherche par image couvre toutes les figures.
 - Figure présente à l'identique sur plusieurs pages : la page exacte ne peut pas être déduite de l'image seule.
 - Première question sur une installation neuve : téléchargement du reranker (470 Mo).
@@ -432,3 +434,39 @@ Qwen3 au lieu d'exiger une réponse sourcée. Aucun test existant n'a été modi
 - Classification : 1 question valable sur 127 refusée à tort (« énergie récupérée dans les pays nordiques ») ; une question
   hors sujet à bon score (« œuf dur ») n'est pas classée, c'est Qwen3 qui la refuse.
 - Une question au score faible demande un appel de plus à Qwen3 (0,6 à 1 s une fois chargé).
+
+## 11. Installation neuve depuis GitHub (29/12/2026)
+
+Le dépôt a été cloné depuis GitHub (`main` au commit `ced6481`, avant l'ajout du bot WhatsApp) dans un dossier vide, puis
+installé en suivant le README, sur une pile isolée : conteneurs `cleantest-*`, PostgreSQL sur 5499, Qdrant sur 6399, API sur
+8012, Streamlit sur 8512, volumes séparés. Ollama est celui de la machine. Ma pile et les autres projets n'ont pas été touchés.
+
+| Étape | Résultat |
+|---|---|
+| Clone, environnement Python (`requirements.txt`, torch CPU) | réussi (environ 20 min) |
+| `.env` à partir de `.env.example`, secrets générés | réussi |
+| Téléchargement des 3 manuels (SHA-256 vérifiés) | réussi |
+| Indexation PGVector (`--no-descriptions`) | Grundfos 733, Atlas Copco 2 239, SKF 18 662 éléments (1 h 45) |
+| Index Qdrant BGE-M3 | 2 239 passages |
+| Comptes de démonstration | créés, mots de passe dans `data/.secrets/` |
+| `pytest` (suite par défaut) | 174 réussis, **2 échecs**, 1 ignoré (voir ci-dessous) |
+| `pytest -m llm` (Qwen3 et Qwen2.5-VL réels) | **28/28** |
+| Image Docker (Dockerfile principal) et pile | construite ; `/health` : tous les services « ok » |
+| Parcours par rôle sur l'API neuve | **25/25** |
+| Démonstrations | Grundfos p. 5, 6, 12, 23 ; Atlas Copco p. 77 ; SKF p. 72 ; photo Grundfos → p. 23 |
+
+`pytest -m docker` n'a pas été lancé dans le clone : ces tests visent les conteneurs de la pile principale.
+
+**Les 2 échecs** venaient de l'audit des pages (`test_every_indexed_element_is_on_its_real_pdf_page`), pas de l'indexation.
+Trois fragments lus par OCR sur des pages sans couche texte (couverture d'Atlas Copco p. 1, page image SKF p. 12 dont le seul
+texte est « MOMENTUM ») étaient retrouvés en partie sur une autre page et déclarés « mauvaise page ». Sur ma base, ces
+fragments avaient été déplacés par la réparation du 21/12, d'où un test vert qui n'était pas reproductible.
+
+Correction (`scripts/audit_pages.py`) : quand la couche texte de la page enregistrée fait moins de la moitié du fragment, le
+fragment est compté « non vérifiable » (limite inchangée : 3 % au plus). Nouveau test
+`test_audit_still_detects_text_shifted_by_four_pages` : en décalant de 4 pages les fragments SKF, l'audit trouve encore
+5 434 fragments sur une mauvaise page. Après correction, les 21 tests de `tests/test_page_citations.py` passent sur ma base
+et sur la base neuve (non vérifiables : Atlas Copco 30/1 423, SKF 15/5 560).
+
+Écarts avec ma base : SKF 18 662 éléments au lieu de 18 707 et Qdrant 2 239 passages au lieu de 2 256 (fragments réparés ou
+ajoutés par l'audit et l'OCR du 21/12 sur ma base). Les démonstrations et les parcours donnent les mêmes pages.
