@@ -55,15 +55,16 @@ if st.button("Lancer les contrôles", icon=":material/play_arrow:", type="primar
         st.caption(q.get("url", ""))
 
 st.divider()
-st.subheader("Bot WhatsApp", anchor=False)
-st.caption("Associe votre numéro WhatsApp à votre identité MaintiDoc (les permissions restent vérifiées par "
-           "l'API). Le code est à usage unique et expire après 10 minutes ; aucun mot de passe ne passe par WhatsApp.")
+st.subheader("Bot Discord", anchor=False)
+st.caption("Associe votre compte Discord à votre identité MaintiDoc (les permissions restent vérifiées par "
+           "l'API). Le code est à usage unique et expire après 10 minutes ; aucun mot de passe ne passe par Discord.")
 if st.button("Générer un code de liaison", icon=":material/link:"):
     from src.api import auth as api_auth
 
     try:
         code, ttl = api_auth.create_link_code(user)
-        st.success(f"Dans WhatsApp, envoyez au bot MaintiDoc : `/start {code}` (valable {ttl // 60} min).",
+        st.success(f"Dans Discord, en message privé, envoyez au bot MaintiDoc : `/start {code}` "
+                   f"(valable {ttl // 60} min).",
                    icon=":material/send:")
     except Exception as exc:
         st.error(f"Code indisponible : {exc}")

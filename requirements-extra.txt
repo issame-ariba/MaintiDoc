@@ -4,3 +4,4 @@ langchain>=1.0          # create_agent + middlewares (src/agent/middleware_agent
 langchain-mcp-adapters>=0.1
 pytest>=8
 langgraph-checkpoint-postgres>=3.0
+discord.py>=2.4,<3     # bot Discord (src/bot/discord_bot.py)

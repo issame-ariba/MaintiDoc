@@ -8,9 +8,9 @@ MaintiDoc ne pilote aucun équipement. L'IA propose ; un responsable humain déc
 ## 1. Architecture
 
 ```
-   ┌──── Streamlit :8502 ────┐   ┌──── FastAPI :8002 (/docs) ────┐   ┌──── Bot WhatsApp ────┐
+   ┌──── Streamlit :8502 ────┐   ┌──── FastAPI :8002 (/docs) ────┐   ┌───── Bot Discord ────┐
    │ Assistant · Recherche · │   │ /ask /analyze /search /tickets │◀──│ client HTTP de l'API │
-   │ Tickets · Historique …  │   │ /workflow/{id}/resume /health  │   │ (webhook Meta :8004) │
+   │ Tickets · Historique …  │   │ /workflow/{id}/resume /health  │   │ (messages privés)    │
    └────────────┬────────────┘   └───────────────┬───────────────┘   └──────────────────────┘
                 │          mêmes modules Python (src/)                │
    ┌────────────▼──────────────────────────────────────────────────────▼───────────────────────────┐
@@ -39,7 +39,7 @@ MaintiDoc ne pilote aucun équipement. L'IA propose ; un responsable humain déc
 | MCP | Historique, recherche d'interventions, tickets ouverts, brouillons, `create_ticket` (jeton), enregistrement | `src/mcp/server.py`, `src/mcp/client.py` |
 | Tickets | BROUILLON → EN ATTENTE DE VALIDATION → VALIDÉ / REFUSÉ (+ ANNULÉ) → ordre de travail | `src/maintenance/tickets.py`, `src/maintenance/approval.py` |
 | Garantie (SAV) | Outil LOCAL `consulter_garantie` (catégorie « Garantie », données fictives) | `src/maintenance/warranty.py` |
-| Bot WhatsApp | Client de l'API (WhatsApp Cloud API de Meta, webhook signé) ; liaison du numéro par code à usage unique ; mode test sans compte Meta. Le bot Telegram reste disponible | `src/bot/whatsapp_bot.py`, `src/bot/telegram_bot.py` |
+| Bot Discord | Client de l'API, en messages privés (connexion sortante : ni port ni tunnel) ; liaison du compte par code à usage unique ; mode test sans compte Discord | `src/bot/discord_bot.py`, `src/bot/core.py` |
 | n8n | Webhooks signés : événements de tickets sortants, alertes entrantes en BROUILLON | `src/integrations/n8n.py`, `integrations/n8n/` |
 
 ### Recherche hybride
@@ -65,7 +65,7 @@ BROUILLON ──soumettre──▶ EN ATTENTE DE VALIDATION ──valider──�
 ```
 
 - Une proposition de l'agent met le workflow LangGraph en pause (`interrupt`). L'auteur choisit alors de
-  soumettre, d'annuler ou de garder en brouillon, depuis Streamlit, l'API ou WhatsApp.
+  soumettre, d'annuler ou de garder en brouillon, depuis Streamlit, l'API ou Discord.
 
 - Préparer, modifier ou soumettre : technicien (dans son périmètre machines) ou responsable.
 - Valider ou refuser : **responsable uniquement**, par une action humaine. Aucun outil LLM ni MCP ne valide.
@@ -246,12 +246,11 @@ Consultez `.env.example`.
    - Les modes « Agent autonome ReAct » et « Agent LangChain (middlewares) » : on y voit les appels d'outils.
    - **Documents** : dépôt d'un PDF et extraction (LlamaIndex + PyMuPDF), hors corpus actif.
 
-### Bot WhatsApp (optionnel)
+### Bot Discord (optionnel)
 
-Sans compte Meta : `.venv\Scripts\python -m src.bot.whatsapp_bot --console` (mêmes commandes, même API, mêmes droits).
-Avec WhatsApp Cloud API : variables `WHATSAPP_*` dans `.env`, `docker.exe compose --profile bot up -d bot`, puis une
-adresse HTTPS publique vers le port 8004 pour le webhook. Pas à pas : `docs/WHATSAPP.md`.
-Le bot Telegram d'origine reste utilisable : `.venv\Scripts\python -m src.bot.telegram_bot` (`docs/TELEGRAM.md`).
+Sans compte Discord : `.venv\Scripts\python -m src.bot.discord_bot --console` (mêmes commandes, même API, mêmes droits).
+Avec Discord : `DISCORD_BOT_TOKEN` et `BOT_SERVICE_TOKEN` dans `.env`, puis `docker.exe compose --profile bot up -d bot`.
+Aucune adresse publique n'est nécessaire. Pas à pas : `docs/DISCORD.md`.
 
 ### n8n (optionnel)
 
@@ -335,7 +334,7 @@ L'architecture est décrite dans `docs/ARCHITECTURE.md`.
 | `src/maintenance/` | Tickets (BROUILLON → EN ATTENTE → VALIDÉ/REFUSÉ), historique, garantie |
 | `src/security/`, `src/database/` | Jetons d'approbation, détection d'injection, utilisateurs, connexion PostgreSQL |
 | `src/reranking/`, `src/evaluation/` | Reranker (jeu d'adaptation, entraînement, comparaison) ; évaluation sur 150 scénarios |
-| `src/bot/` | Bots WhatsApp (démarré par défaut) et Telegram, clients de l'API avec la même logique de commandes |
+| `src/bot/` | Bot Discord, client de l'API ; logique des commandes indépendante de la messagerie (`core.py`) |
 | `scripts/` | Téléchargement des manuels, comptes de démonstration, parcours par rôle, outils ponctuels |
 | `tests/` | Tests pytest (marqueurs `llm` et `docker` pour les tests lents) |
 | `data/pdf/metadata/documents_manifest.json` | Sources officielles et SHA-256 des 3 manuels (les PDF ne sont pas versionnés) |
@@ -353,8 +352,8 @@ L'architecture est décrite dans `docs/ARCHITECTURE.md`.
 - L'encodeur CLIP est anglais : les questions sont traduites en mots-clés anglais avant la recherche.
 - Qwen3:14b et Qwen2.5-VL se partagent 8 Go de VRAM : le VLM est libéré une minute après usage.
 - Les équipements et l'historique sont des données de démonstration.
-- Le bot WhatsApp est testé contre l'API réelle avec un faux serveur Meta, pas sur WhatsApp même : il faut un compte
-  Meta for Developers et une adresse HTTPS publique. Même limite pour le bot Telegram (pas de jeton).
+- Le bot Discord a été essayé sur Discord (liaison, question, réponse) ; photo et approbation sont testées contre l'API
+  réelle avec de faux messages Discord.
 - n8n est testé en réel pour les deux workflows fournis ; l'envoi vers une messagerie reste à configurer.
 - La garantie (dates et durées) et l'historique des équipements sont des données fictives de démonstration.
 - `src/indexing/qdrant_indexer.py` et `src/reranking/dataset.py` visent l'ancien corpus fictif et sont conservés

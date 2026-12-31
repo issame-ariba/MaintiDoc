@@ -4,7 +4,7 @@ Client MCP MaintiDoc (Étape B.1 — Agentique et MCP).
 Le client MCP lit l'identité de l'utilisateur depuis le contexte
 authentifié : soit la session Streamlit (interface web), soit un
 ``user_email`` explicite fourni par l'appelant (backend FastAPI, bot
-Telegram/Discord) après validation de ce dernier côté serveur.
+Discord) après validation de ce dernier côté serveur.
 Le serveur MCP ne reçoit jamais d'identité fournie par le modèle : il
 vérifie en base que l'utilisateur existe et est actif.
 

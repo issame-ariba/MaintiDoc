@@ -98,7 +98,7 @@ def users(db):
         conn.execute("DELETE FROM interventions WHERE technicien = ANY(%s) OR technicien LIKE %s",
                      (emails, "pytest-%"))
         conn.execute("DELETE FROM user_machines WHERE user_email = ANY(%s)", (emails,))
-        for table in ("telegram_links", "api_sessions", "chat_messages"):
+        for table in ("discord_links", "api_sessions", "chat_messages"):
             if conn.execute("SELECT to_regclass(%s)", (table,)).fetchone()[0]:
                 conn.execute(f"DELETE FROM {table} WHERE user_email = ANY(%s)", (emails,))
         conn.execute("DELETE FROM users WHERE email = ANY(%s)", (emails,))

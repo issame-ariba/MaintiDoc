@@ -1,14 +1,16 @@
 """
-Identités, sessions et liaison Telegram pour le backend FastAPI (Étape 4 — L4.2).
+Identités, sessions et liaison du compte Discord pour le backend FastAPI (Étape 4 — L4.2).
 
 - Connexion : e-mail + mot de passe (Argon2id, table users) -> jeton d'accès JWT
   HS256 (PyJWT, clé dérivée « api-session ») + SESSION côté serveur (table
   api_sessions). La déconnexion révoque la session : le jeton devient inutilisable
   même avant expiration.
 - Bot : le bot s'authentifie avec BOT_SERVICE_TOKEN (secret partagé) et indique
-  l'identifiant Telegram de l'expéditeur. Ce compte Telegram doit avoir été LIÉ à
+  l'identifiant Discord de l'expéditeur. Ce compte Discord doit avoir été LIÉ à
   un compte applicatif par un code à usage unique généré depuis le Web/API
-  (le mot de passe n'est jamais saisi dans Telegram).
+  (le mot de passe n'est jamais saisi dans Discord).
+- Les tables telegram_links et whatsapp_links des anciens bots ne sont plus lues ni écrites ; elles ne sont pas
+  supprimées (aucune donnée effacée). La table des codes garde son nom telegram_link_codes.
 """
 
 from __future__ import annotations
@@ -38,11 +40,8 @@ def init_tables() -> None:
         conn.execute("""CREATE TABLE IF NOT EXISTS api_sessions (
             jti TEXT PRIMARY KEY, user_email TEXT NOT NULL, channel TEXT NOT NULL,
             created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, revoked_at BIGINT)""")
-        conn.execute("""CREATE TABLE IF NOT EXISTS telegram_links (
-            telegram_user_id BIGINT PRIMARY KEY, user_email TEXT NOT NULL,
-            linked_at BIGINT NOT NULL, revoked_at BIGINT)""")
-        conn.execute("""CREATE TABLE IF NOT EXISTS whatsapp_links (
-            whatsapp_id TEXT PRIMARY KEY, user_email TEXT NOT NULL,
+        conn.execute("""CREATE TABLE IF NOT EXISTS discord_links (
+            discord_id TEXT PRIMARY KEY, user_email TEXT NOT NULL,
             linked_at BIGINT NOT NULL, revoked_at BIGINT)""")
         conn.execute("""CREATE TABLE IF NOT EXISTS telegram_link_codes (
             code_hash TEXT PRIMARY KEY, user_email TEXT NOT NULL,
@@ -102,7 +101,7 @@ def revoke_session(jti: str) -> None:
         conn.commit()
 
 
-# --- Liaison Telegram ------------------------------------------------------
+# --- Liaison du compte Discord -------------------------------------------
 def _hash_code(code: str) -> str:
     return hmac.new(_key("telegram-link"), code.strip().upper().encode(), hashlib.sha256).hexdigest()
 
@@ -116,10 +115,8 @@ def create_link_code(user: dict) -> tuple[str, int]:
     return code, LINK_CODE_TTL_S
 
 
-def consume_link_code(code: str, telegram_user_id: int | None = None, whatsapp_id: str | None = None) -> dict | None:
-    """Lie le compte de messagerie (Telegram ou WhatsApp) au compte qui a généré le code."""
-    if (telegram_user_id is None) == (whatsapp_id is None):
-        raise ValueError("un seul canal de messagerie à la fois")
+def consume_link_code(code: str, discord_id: str) -> dict | None:
+    """Lie le compte Discord au compte MaintiDoc qui a généré le code (usage unique)."""
     now = int(time.time())
     with get_connection() as conn:
         row = conn.execute("SELECT user_email, expires_at, used_at FROM telegram_link_codes "
@@ -128,42 +125,23 @@ def consume_link_code(code: str, telegram_user_id: int | None = None, whatsapp_i
             conn.rollback()
             return None
         conn.execute("UPDATE telegram_link_codes SET used_at=%s WHERE code_hash=%s", (now, _hash_code(code)))
-        if whatsapp_id is not None:
-            conn.execute("INSERT INTO whatsapp_links (whatsapp_id, user_email, linked_at) VALUES (%s,%s,%s) "
-                         "ON CONFLICT (whatsapp_id) DO UPDATE SET user_email=EXCLUDED.user_email, "
-                         "linked_at=EXCLUDED.linked_at, revoked_at=NULL", (str(whatsapp_id), row[0], now))
-        else:
-            conn.execute("INSERT INTO telegram_links (telegram_user_id, user_email, linked_at) VALUES (%s,%s,%s) "
-                         "ON CONFLICT (telegram_user_id) DO UPDATE SET user_email=EXCLUDED.user_email, "
-                         "linked_at=EXCLUDED.linked_at, revoked_at=NULL", (int(telegram_user_id), row[0], now))
+        conn.execute("INSERT INTO discord_links (discord_id, user_email, linked_at) VALUES (%s,%s,%s) "
+                     "ON CONFLICT (discord_id) DO UPDATE SET user_email=EXCLUDED.user_email, "
+                     "linked_at=EXCLUDED.linked_at, revoked_at=NULL", (str(discord_id), row[0], now))
         conn.commit()
     return _active_user(row[0])
 
 
-def user_from_telegram(telegram_user_id: int) -> dict | None:
+def user_from_discord(discord_id: str) -> dict | None:
     with get_connection() as conn:
-        row = conn.execute("SELECT user_email FROM telegram_links WHERE telegram_user_id=%s AND revoked_at IS NULL",
-                           (int(telegram_user_id),)).fetchone()
+        row = conn.execute("SELECT user_email FROM discord_links WHERE discord_id=%s AND revoked_at IS NULL",
+                           (str(discord_id),)).fetchone()
     return _active_user(row[0]) if row else None
 
 
-def unlink_telegram(telegram_user_id: int) -> None:
+def unlink_discord(discord_id: str) -> None:
     with get_connection() as conn:
-        conn.execute("UPDATE telegram_links SET revoked_at=%s WHERE telegram_user_id=%s",
-                     (int(time.time()), int(telegram_user_id)))
-        conn.commit()
-
-
-def user_from_whatsapp(whatsapp_id: str) -> dict | None:
-    with get_connection() as conn:
-        row = conn.execute("SELECT user_email FROM whatsapp_links WHERE whatsapp_id=%s AND revoked_at IS NULL",
-                           (str(whatsapp_id),)).fetchone()
-    return _active_user(row[0]) if row else None
-
-
-def unlink_whatsapp(whatsapp_id: str) -> None:
-    with get_connection() as conn:
-        conn.execute("UPDATE whatsapp_links SET revoked_at=%s WHERE whatsapp_id=%s", (int(time.time()), str(whatsapp_id)))
+        conn.execute("UPDATE discord_links SET revoked_at=%s WHERE discord_id=%s", (int(time.time()), str(discord_id)))
         conn.commit()
 
 

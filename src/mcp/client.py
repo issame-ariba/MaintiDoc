@@ -9,7 +9,7 @@ le serveur src/mcp/server.py, par l'un des transports standard :
 
 Pour chaque appel, le client joint une ASSERTION D'IDENTITÉ signée pour
 l'utilisateur déjà authentifié par le backend (JWT FastAPI, session Streamlit,
-compte Telegram lié). Elle voyage dans l'en-tête HTTP X-MaintiDoc-Actor (ou
+compte Discord lié). Elle voyage dans l'en-tête HTTP X-MaintiDoc-Actor (ou
 _meta en STDIO), jamais dans les arguments visibles par le LLM.
 
 Intégration LangChain/LangGraph : ``langchain_tools(user)`` charge les outils

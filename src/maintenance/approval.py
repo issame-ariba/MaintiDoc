@@ -1,7 +1,7 @@
 """
 Validation humaine puis création de l'ordre de travail via MCP.
 
-Séquence commune à Streamlit, FastAPI et au bot Telegram :
+Séquence commune à Streamlit, FastAPI et au bot Discord :
 
     1. tickets.validate_ticket(...)  responsable humain, contenu affiché vérifié
                                       -> statut VALIDÉ + jeton d'approbation signé

@@ -6,7 +6,7 @@ Rapports générés : `reports/EVALUATION_REPORT.md`, `reports/RETRIEVAL_V2.md`,
 `reports/RERANKER_METRICS.md`, `reports/QDRANT_BGE_METRICS.md`, `reports/ACCESS_JOURNEYS.md`.
 
 > **Où lire l'état final :** section 10 (finalisation du 21 au 29/12 : citations de pages, recherche, questions hors sujet,
-> n8n, Telegram, tests et évaluation) et section 11 (installation neuve depuis GitHub). Les sections 1 à 9 retracent le
+> n8n, Telegram, tests et évaluation), section 11 (installation neuve depuis GitHub) et section 12 (bot Discord). Les sections 1 à 9 retracent le
 > travail jusqu'au 20/12 ; les branches qu'elles citent (`feature/security-auth`, `publish/clean`) sont des étapes
 > intermédiaires, et leurs chiffres (110/150, 135 tests) sont remplacés par ceux de la section 10.
 
@@ -397,7 +397,7 @@ l'ordre entre scores égaux varie ; ce n'est pas un changement de code. Durée d
 | Citations | Page du PDF et numéro imprimé s'il diffère ; page inconnue annoncée « non établie » avec incertitude élevée |
 | Recherche | 0,4 à 1,2 s une fois les modèles chargés (jusqu'à 23 s avant) ; préchargement au démarrage |
 | n8n | Webhooks signés dans les deux sens, 2 workflows, brouillon seulement ; **essai réel réussi avec n8n 3.6.8** (`docs/N8N.md`) |
-| Telegram | Mode test sans jeton, erreurs, conversations privées, taille des photos ; **non testé sur Telegram** (`docs/TELEGRAM.md`) |
+| Bot de messagerie | Remplacé par un bot **Discord** le 30/12 (section 12, `docs/DISCORD.md`) |
 | Workflow | Une décision en attente survit au redémarrage de l'API (PostgresSaver) |
 | Descriptions de figures | Cohérentes avec les figures indexées (test). `image_descriptions.json` n'est qu'un cache de l'article de démonstration, hors corpus. ChromaDB contient un ancien index de 236 éléments que l'application n'utilise pas |
 
@@ -420,8 +420,8 @@ Qwen3 au lieu d'exiger une réponse sourcée. Aucun test existant n'a été modi
 
 ### Limites restantes
 
-- Bot WhatsApp réel (Meta Cloud API) : il faut une application Meta et un portefeuille business ; testé avec un faux
-  service Graph et dans un conteneur, pas encore avec un téléphone. n8n vers Slack ou e-mail : nœud à configurer. n8n comme
+- Bot Discord : essai réel réussi (liaison et question depuis Discord, section 12) ; photos et approbation testées contre
+  l'API réelle avec de faux messages Discord, pas encore depuis Discord même. n8n vers Slack ou e-mail : nœud à configurer. n8n comme
   client MCP : non testé.
 - Figures Atlas Copco et SKF : descriptions Qwen2.5-VL partielles ; la recherche par image couvre toutes les figures.
 - Figure présente à l'identique sur plusieurs pages : la page exacte ne peut pas être déduite de l'image seule.
@@ -470,3 +470,39 @@ et sur la base neuve (non vérifiables : Atlas Copco 30/1 423, SKF 15/5 560).
 
 Écarts avec ma base : SKF 18 662 éléments au lieu de 18 707 et Qdrant 2 239 passages au lieu de 2 256 (fragments réparés ou
 ajoutés par l'audit et l'OCR du 21/12 sur ma base). Les démonstrations et les parcours donnent les mêmes pages.
+
+## 12. Bot Discord à la place de Telegram et WhatsApp (30/12/2026)
+
+Le bot Telegram avait été remplacé par un bot WhatsApp (Meta Cloud API) le 29/12. L'essai avec un vrai téléphone a montré
+que la chaîne MaintiDoc marchait (question reçue par le webhook signé, `/ask` 200, envoi accepté par l'API Graph 200), mais
+Meta n'a pas livré la réponse : statut `failed`, erreur 131031 « Business Account locked ». L'état du compte chez Meta
+indiquait un envoi bloqué au niveau du portefeuille business (vérification d'entreprise, moyen de paiement), ce qu'un
+projet d'étudiant ne peut pas lever. Le porteur du projet a choisi Discord, qui fait partie des options de la feuille de
+route (Telegram ou Discord).
+
+Changements :
+
+- `src/bot/discord_bot.py` : bot Discord en messages privés uniquement, connexion sortante (ni port, ni tunnel, ni
+  intention privilégiée), une file par utilisateur, réponses découpées à 2 000 caractères, photos de 10 Mo au plus.
+- `src/bot/core.py` : la logique des commandes, sortie de l'ancien `telegram_bot.py` sans changement de comportement.
+- API : seul l'en-tête `X-Discord-User-Id` est accepté avec `X-Bot-Token` ; nouvelle table `discord_links` ; code de
+  liaison par `POST /auth/bot/link-code` (anciennement `/auth/telegram/link-code`). Les tables `telegram_links` et
+  `whatsapp_links` ne sont plus utilisées et n'ont pas été supprimées.
+- Retirés : `src/bot/telegram_bot.py`, `src/bot/legacy_telegram_bot.py`, `src/bot/whatsapp_bot.py`, `docs/TELEGRAM.md`,
+  `docs/WHATSAPP.md`, le service Docker `tunnel` (ngrok) et la dépendance `aiogram`. Ils restent dans l'historique Git.
+- Tests : `tests/test_whatsapp_bot.py` est retiré avec le bot qu'il testait, ainsi que les 4 tests du répartiteur aiogram.
+  Les 11 autres tests de `tests/test_telegram_bot.py` sont conservés dans `tests/test_bot_logic.py`, avec des
+  identifiants Discord (le test du démarrage vérifie `DISCORD_BOT_TOKEN`). Nouveau `tests/test_discord_bot.py`
+  (13 tests, dont l'équivalent des tests aiogram : salons de serveur ignorés, photos trop grandes, erreur sans détail).
+
+Résultat du 30/12/2026 : `pytest` (suite par défaut) **187 réussis**, 0 échec, 1 ignoré, 33 exclus (llm/docker), 364 s.
+API Docker reconstruite : un identifiant Discord non lié reçoit « Compte Discord non lié » (403), l'ancien en-tête WhatsApp
+est refusé (401).
+
+**Essai réel sur Discord (30/12/2026)** : bot connecté à la passerelle Discord depuis le conteneur `maintidoc-bot` ;
+`/start <code>` envoyé en message privé → « Compte lié … (rôle responsable) » ; question posée depuis Discord → réponse
+reçue dans Discord. Premier essai : « Recherche documentaire indisponible », parce qu'Ollama n'était pas relancé après le
+redémarrage du PC ; une fois Ollama démarré, la réponse est arrivée. À la question « Quels sont les intervalles de
+maintenance d'une pompe Grundfos ? », Qwen3 a répondu que les sources ne suffisaient pas, sans citation ; la question de
+démonstration « Maintenance préventive d'une pompe centrifuge Grundfos ? » donne une réponse sourcée (Grundfos p. 5, 6, 15,
+19). C'est la limite déjà notée sur les refus de Qwen3 pour certaines formulations, pas un défaut du bot.
